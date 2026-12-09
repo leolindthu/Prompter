@@ -68,18 +68,36 @@ enum Tokenizer {
 }
 
 /// Finds where the speaker is in the script from the latest recognizer transcript.
+/// Looks far ahead so skipped or changed lines are found again, but asks for more
+/// matching words the further it jumps. Jumps back only on a long, clear match (a retake).
 final class ScriptMatcher {
     let tokens: [ScriptToken]
     private(set) var position = 0 // index of the next token to say
 
-    static let tailLength = 8
-    static let lookBack = 3
-    static let lookAhead = 60
-    static let minScore = 5 // about three matched tokens
+    static let tailLength = 12
+    static let lookBack = 60
+    static let lookAhead = 200
+    static let nearDistance = 20
 
     init(script: String) { tokens = Tokenizer.tokenize(script) }
 
     func reset() { position = 0 }
+
+    /// Sets the place by hand (tap on a word).
+    func jump(to index: Int) { position = max(0, min(tokens.count, index)) }
+
+    /// Index of the token at or after a character offset in the script.
+    func tokenIndex(atCharacter offset: Int) -> Int {
+        tokens.firstIndex { NSMaxRange($0.range) > offset } ?? tokens.count
+    }
+
+    /// Score needed to move by `distance` tokens (match +2, miss -1).
+    static func requiredScore(_ distance: Int) -> Int {
+        if distance == 0 { return 0 }                              // staying needs no proof
+        if distance > 0 && distance <= nearDistance { return 5 }  // about 3 words
+        if distance > nearDistance { return 8 }                    // about 4 words in a row
+        return 10                                                  // back: about 5 words
+    }
 
     @discardableResult
     func update(transcript: String) -> Bool {
@@ -91,25 +109,35 @@ final class ScriptMatcher {
         let window = tokens[lo..<hi].map(\.key)
 
         // Local alignment (Smith-Waterman): match +2, miss or skip -1.
+        // best[j]: best alignment that ends at window[j-1] and on one of the last two heard tokens.
         let n = tail.count, m = window.count
         var prev = [Int](repeating: 0, count: m + 1)
-        var bestScore = 0, bestEnd = 0
+        var best = [Int](repeating: 0, count: m + 1)
         for i in 1...n {
             var cur = [Int](repeating: 0, count: m + 1)
             for j in 1...m {
                 let diag = prev[j - 1] + (tail[i - 1] == window[j - 1] ? 2 : -1)
                 cur[j] = max(0, diag, prev[j] - 1, cur[j - 1] - 1)
-                // Only alignments that end on the last heard words say where the speaker is now.
-                if i >= n - 1, cur[j] > bestScore {
-                    bestScore = cur[j]
-                    bestEnd = j
-                }
+                if i >= n - 1 { best[j] = max(best[j], cur[j]) }
             }
             prev = cur
         }
-        guard bestScore >= Self.minScore else { return false }
-        let newPos = lo + bestEnd
-        guard newPos > position else { return false }
+
+        // Pick the strongest end point that clears its distance bar; prefer near ones on ties.
+        var chosen: Int?
+        var chosenValue = Double.leastNormalMagnitude
+        for j in 1...m where best[j] > 0 {
+            let newPos = lo + j
+            let d = newPos - position
+            guard best[j] >= Self.requiredScore(d) else { continue }
+            let value = Double(best[j]) - Double(abs(d)) / 50
+            if chosen == nil || value > chosenValue {
+                chosen = newPos
+                chosenValue = value
+            }
+        }
+        // Staying where we are can win: then a noise word after a match does not push us on.
+        guard let newPos = chosen, newPos != position else { return false }
         position = newPos
         return true
     }

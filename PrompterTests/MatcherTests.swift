@@ -53,4 +53,47 @@ final class MatcherTests: XCTestCase {
         XCTAssertFalse(m.update(transcript: "one two three"))
         XCTAssertEqual(m.position, 7)
     }
+
+    private let zh = "今天我们聊一聊怎么申请清华。很多人觉得考试最难，其实不是。真正难的是你的个人陈述，因为它要讲清楚你为什么来中国。"
+    private let en = "Most people think the hardest part is the exam. It is not. The real challenge is your personal statement, because it has to explain why you came to China."
+
+    func testSkipAheadChinese() {
+        let m = ScriptMatcher(script: zh)
+        m.update(transcript: "今天我们聊一聊")
+        XCTAssertEqual(m.position, 7)
+        m.update(transcript: "今天我们聊一聊真正难的是你的个人") // skipped a whole sentence
+        XCTAssertEqual(m.position, 35)
+    }
+
+    func testWeakFarMatchDoesNotJump() {
+        let m = ScriptMatcher(script: zh)
+        m.update(transcript: "今天我们聊一聊")
+        XCTAssertFalse(m.update(transcript: "很多的是我们"))
+        XCTAssertEqual(m.position, 7)
+    }
+
+    func testParaphraseThenResume() {
+        let m = ScriptMatcher(script: en)
+        m.update(transcript: "most people think the hardest part is the exam")
+        XCTAssertEqual(m.position, 9)
+        m.update(transcript: "most people think the hardest part is the exam honestly the thing that matters is your personal statement because it")
+        XCTAssertEqual(m.position, 21)
+        XCTAssertFalse(m.update(transcript: "most people think the hardest part is the exam honestly the thing that matters is your personal statement because it um"))
+        XCTAssertEqual(m.position, 21)
+    }
+
+    func testRetakeJumpsBack() {
+        let m = ScriptMatcher(script: en)
+        m.update(transcript: "most people think the hardest part is the exam it is not the real challenge")
+        XCTAssertEqual(m.position, 15)
+        m.update(transcript: "most people think the hardest part is the exam")
+        XCTAssertEqual(m.position, 9)
+    }
+
+    func testTapJump() {
+        let m = ScriptMatcher(script: en)
+        let offset = (en as NSString).range(of: "personal").location
+        m.jump(to: m.tokenIndex(atCharacter: offset))
+        XCTAssertEqual(m.tokens[m.position].key, "personal")
+    }
 }

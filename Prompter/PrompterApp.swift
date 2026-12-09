@@ -23,6 +23,11 @@ final class Prompter: ObservableObject {
         position = 0
     }
 
+    func jump(toCharacter offset: Int) {
+        matcher.jump(to: matcher.tokenIndex(atCharacter: offset))
+        position = matcher.position
+    }
+
     func hear(_ transcript: String) {
         if matcher.update(transcript: transcript) { position = matcher.position }
     }
@@ -34,6 +39,11 @@ struct ContentView: View {
     @AppStorage("script") private var script = sampleScript
     @AppStorage("fontSize") private var fontSize = 30.0
     @AppStorage("voiceMode") private var voiceMode = "zh"
+    // Text box layout, as fractions of the screen. Saved between launches.
+    @AppStorage("boxTop") private var boxTop = 0.0
+    @AppStorage("boxHeight") private var boxHeight = 0.4
+    @AppStorage("boxWidth") private var boxWidth = 1.0
+    @State private var dragStart: (top: Double, height: Double, width: Double)?
     @State private var editing = false
     @State private var heard = ""
     @State private var speechStatus = ""
@@ -48,16 +58,29 @@ struct ContentView: View {
             } else {
                 CameraPreview(session: rec.session).ignoresSafeArea()
             }
-            VStack(spacing: 0) {
-                PrompterText(script: script, tokens: prompter.matcher.tokens,
-                             position: prompter.position, fontSize: fontSize)
-                    .containerRelativeFrame(.vertical) { h, _ in h * 0.4 }
-                    .background(.black.opacity(0.55))
-                if rec.isRecording {
-                    Text(heard.isEmpty ? speechStatus : "\(heard)  ·  \(speechStatus)")
-                        .font(.caption2).foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(1).padding(.top, 4)
+            GeometryReader { geo in
+                let W = geo.size.width, H = geo.size.height
+                let w = W * boxWidth, h = H * boxHeight
+                ZStack(alignment: .topLeading) {
+                    PrompterText(script: script, tokens: prompter.matcher.tokens,
+                                 position: prompter.position, fontSize: fontSize,
+                                 onTap: { prompter.jump(toCharacter: $0) })
+                        .frame(width: w, height: h)
+                        .background(.black.opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: boxWidth < 0.99 ? 14 : 0))
+                        .overlay(alignment: .bottom) { moveHandle(screenHeight: H) }
+                        .overlay(alignment: .bottomTrailing) { resizeHandle(screenWidth: W, screenHeight: H) }
+                        .offset(x: (W - w) / 2, y: H * boxTop)
+                    if rec.isRecording {
+                        Text(heard.isEmpty ? speechStatus : "\(heard)  ·  \(speechStatus)")
+                            .font(.caption2).foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                            .frame(width: W)
+                            .offset(y: H * boxTop + h + 6)
+                    }
                 }
+            }
+            VStack {
                 Spacer()
                 controls
             }
@@ -77,6 +100,36 @@ struct ContentView: View {
         }
         .onChange(of: script) { prompter.load(script) }
         .sheet(isPresented: $editing) { ScriptEditor(script: $script, voiceMode: $voiceMode) }
+    }
+
+    /// Drag to move the box up or down. Double-tap to reset the layout.
+    private func moveHandle(screenHeight H: Double) -> some View {
+        Capsule().fill(.white.opacity(0.8)).frame(width: 44, height: 5)
+            .frame(width: 88, height: 28).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2)
+                .onChanged { v in
+                    let start = dragStart ?? (boxTop, boxHeight, boxWidth)
+                    dragStart = start
+                    boxTop = min(max(start.top + v.translation.height / H, 0), 1 - boxHeight)
+                }
+                .onEnded { _ in dragStart = nil })
+            .onTapGesture(count: 2) { boxTop = 0; boxHeight = 0.4; boxWidth = 1 }
+    }
+
+    /// Drag the corner to change width (stays centred) and height.
+    private func resizeHandle(screenWidth W: Double, screenHeight H: Double) -> some View {
+        Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 30, height: 30).background(.black.opacity(0.5), in: Circle())
+            .padding(6).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2)
+                .onChanged { v in
+                    let start = dragStart ?? (boxTop, boxHeight, boxWidth)
+                    dragStart = start
+                    boxWidth = min(max(start.width + 2 * v.translation.width / W, 0.4), 1)
+                    boxHeight = min(max(start.height + v.translation.height / H, 0.15), 1 - boxTop)
+                }
+                .onEnded { _ in dragStart = nil })
     }
 
     private var controls: some View {
@@ -264,11 +317,24 @@ struct PrompterText: UIViewRepresentable {
     let tokens: [ScriptToken]
     let position: Int
     let fontSize: Double
+    var onTap: ((Int) -> Void)? = nil
 
-    final class Coordinator {
+    final class Coordinator: NSObject {
+        var onTap: ((Int) -> Void)?
         var lastScript = ""
         var lastPosition = -1
         var lastFont = 0.0
+
+        /// Tap on a word: report its character offset in the script.
+        @objc func tapped(_ g: UITapGestureRecognizer) {
+            guard let v = g.view as? UITextView, v.textStorage.length > 0 else { return }
+            var p = g.location(in: v)
+            p.x -= v.textContainerInset.left
+            p.y -= v.textContainerInset.top
+            let i = v.layoutManager.characterIndex(for: p, in: v.textContainer,
+                                                   fractionOfDistanceBetweenInsertionPoints: nil)
+            onTap?(i)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -280,11 +346,14 @@ struct PrompterText: UIViewRepresentable {
         v.backgroundColor = .clear
         v.showsVerticalScrollIndicator = false
         v.textContainerInset = UIEdgeInsets(top: 16, left: 18, bottom: 600, right: 18)
+        v.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator,
+                                                      action: #selector(Coordinator.tapped(_:))))
         return v
     }
 
     func updateUIView(_ v: UITextView, context: Context) {
         let c = context.coordinator
+        c.onTap = onTap
         guard script != c.lastScript || position != c.lastPosition || fontSize != c.lastFont else { return }
         let textChanged = script != c.lastScript || fontSize != c.lastFont
         c.lastScript = script
