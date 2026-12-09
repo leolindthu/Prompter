@@ -37,7 +37,7 @@ struct ContentView: View {
     @State private var editing = false
     @State private var heard = ""
     @State private var speechStatus = ""
-    private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
+    private let demo = ProcessInfo.processInfo.arguments.contains("-demo") || speechTestFile != nil
 
     var body: some View {
         ZStack {
@@ -73,7 +73,7 @@ struct ContentView: View {
                 speechStatus = text
             }
             UIApplication.shared.isIdleTimerDisabled = true
-            if demo { await runDemo() } else { await rec.start() }
+            if let file = speechTestFile { await runSpeechTest(file) } else if demo { await runDemo() } else { await rec.start() }
         }
         .onChange(of: script) { prompter.load(script) }
         .sheet(isPresented: $editing) { ScriptEditor(script: $script, voiceMode: $voiceMode) }
@@ -137,6 +137,54 @@ struct ContentView: View {
         .padding(.bottom, 20)
     }
 
+    /// Simulator speech test: plays an audio file from Documents into the real recognizer,
+    /// through the same append path as the mic, and writes a log to Documents/speechtest.txt.
+    @MainActor private func runSpeechTest(_ name: String) async {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var log = ""
+        rec.speech.onTranscript = { t in
+            prompter.hear(t)
+            heard = String(t.suffix(24))
+            log += "heard: \(t) -> position \(prompter.position)\n"
+        }
+        rec.speech.onStatus = { st in
+            speechStatus = st
+            log += "status: \(st)\n"
+        }
+        log += "authorized: \(await rec.speech.requestAccess())\n"
+        rec.inputName = "Test audio"
+        rec.isExternalMic = true
+        prompter.reset()
+        rec.isRecording = true
+        rec.speech.start(mode: voiceMode)
+        do {
+            let asset = AVURLAsset(url: docs.appendingPathComponent(name))
+            guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+                throw NSError(domain: "speechtest", code: 1, userInfo: [NSLocalizedDescriptionKey: "no audio track"])
+            }
+            let reader = try AVAssetReader(asset: asset)
+            let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+            ])
+            reader.add(out)
+            reader.startReading()
+            while let sb = out.copyNextSampleBuffer() {
+                rec.speech.append(sb)
+                rec.level = Float.random(in: 0.4...0.9)
+                let d = CMSampleBufferGetDuration(sb).seconds
+                try? await Task.sleep(for: .seconds(d.isFinite && d > 0 ? d : 0.02))
+            }
+        } catch {
+            log += "audio error: \(error.localizedDescription)\n"
+        }
+        try? await Task.sleep(for: .seconds(3))
+        rec.speech.stop()
+        rec.isRecording = false
+        log += "final position: \(prompter.position) of \(prompter.matcher.tokens.count) tokens\n"
+        try? log.write(to: docs.appendingPathComponent("speechtest.txt"), atomically: true, encoding: .utf8)
+    }
+
     /// Simulator demo: no camera or mic, so it feeds recognizer-style partial transcripts
     /// (one per word, with a homophone error) into the real matcher.
     @MainActor private func runDemo() async {
@@ -185,6 +233,12 @@ struct ContentView: View {
             .prefix(100).map { $0 }
     }
 }
+
+private let speechTestFile: String? = {
+    let a = ProcessInfo.processInfo.arguments
+    guard let i = a.firstIndex(of: "-speechtest"), i + 1 < a.count else { return nil }
+    return a[i + 1]
+}()
 
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
