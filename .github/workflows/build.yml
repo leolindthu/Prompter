@@ -69,9 +69,15 @@ jobs:
       - run: brew install xcodegen && xcodegen generate
       - name: Speak the sample script, play it into the real recognizer, record the screen
         run: |
-          VOICE=$(say -v '?' | grep -m1 'zh_CN' | awk '{print $1}'); echo "Voice: $VOICE"
-          say -v "$VOICE" -r 170 -o script.aiff "大家好，我是 Leo。今天我们聊一聊怎么申请清华。Most people think the hardest part is the exam. It is not. 真正难的是你的 personal statement，因为它要讲清楚你为什么来中国。"
-          afinfo script.aiff | grep -E "duration|format" || true
+          say -v '?' | grep -E 'zh_CN|en_US' | head -20
+          ZH=$(say -v '?' | grep -E '^Tingting ' >/dev/null && echo Tingting || say -v '?' | grep -m1 zh_CN | awk '{print $1}')
+          say -v "$ZH" -o p1.aiff "大家好，我是 Leo。今天我们聊一聊怎么申请清华。"
+          say -v Samantha -o p2.aiff "Most people think the hardest part is the exam. It is not."
+          say -v "$ZH" -o p3.aiff "真正难的是你的 personal statement，因为它要讲清楚你为什么来中国。"
+          for f in p1 p2 p3; do afconvert -f WAVE -d LEI16@22050 -c 1 $f.aiff $f.wav; done
+          python3 -c "import wave;o=wave.open('script.wav','wb');[(o.setparams(w.getparams()) if i==0 else None, o.writeframes(w.readframes(w.getnframes()))) for i,w in enumerate(wave.open(f) for f in ['p1.wav','p2.wav','p3.wav'])];o.close()"
+          afconvert -f AIFF -d BEI16@22050 script.wav script.aiff
+          echo "Chinese voice: $ZH"; afinfo script.aiff | grep -E "duration"
           SIM=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//')
           xcodebuild build -project Prompter.xcodeproj -scheme Prompter -destination "platform=iOS Simulator,name=$SIM" \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tail -3
