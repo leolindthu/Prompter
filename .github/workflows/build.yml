@@ -81,6 +81,14 @@ jobs:
           xcrun simctl privacy booted grant all "$APP" || true
           xcrun simctl launch booted "$APP" -demo; sleep 12; xcrun simctl terminate booted "$APP"
           DOCS="$(xcrun simctl get_app_container booted "$APP" data)/Documents"; mkdir -p "$DOCS"
+          # simctl cannot grant Speech Recognition; write it into the simulator's TCC database.
+          UDID=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v][0])")
+          xcrun simctl shutdown "$UDID"
+          TCC=~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/TCC/TCC.db
+          sqlite3 "$TCC" ".schema access" | head -3
+          sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags) VALUES ('kTCCServiceSpeechRecognition', '$APP', 0, 2, 2, 1, 0);"
+          sqlite3 "$TCC" "SELECT service, client, auth_value FROM access;"
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
           cp script.aiff "$DOCS/"
           xcrun simctl io booted recordVideo --codec=h264 --force speechtest.mp4 & REC=$!
           sleep 2
