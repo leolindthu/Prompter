@@ -1,0 +1,5 @@
+Prompter.xcodeproj/
+Prompter/Info.plist
+build/
+Payload/
+*.ipa

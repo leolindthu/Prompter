@@ -1,0 +1,311 @@
+import AVFoundation
+import SwiftUI
+import UIKit
+
+@main
+struct PrompterApp: App {
+    var body: some Scene {
+        WindowGroup { ContentView() }
+    }
+}
+
+final class Prompter: ObservableObject {
+    @Published private(set) var position = 0
+    private(set) var matcher = ScriptMatcher(script: "")
+
+    func load(_ script: String) {
+        matcher = ScriptMatcher(script: script)
+        position = 0
+    }
+
+    func reset() {
+        matcher.reset()
+        position = 0
+    }
+
+    func hear(_ transcript: String) {
+        if matcher.update(transcript: transcript) { position = matcher.position }
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var rec = Recorder()
+    @StateObject private var prompter = Prompter()
+    @AppStorage("script") private var script = sampleScript
+    @AppStorage("fontSize") private var fontSize = 30.0
+    @AppStorage("voiceMode") private var voiceMode = "zh"
+    @State private var editing = false
+    @State private var heard = ""
+    @State private var speechStatus = ""
+    private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
+
+    var body: some View {
+        ZStack {
+            if demo {
+                LinearGradient(colors: [.gray, .black], startPoint: .top, endPoint: .bottom)
+                    .overlay(Image(systemName: "person.fill").font(.system(size: 220)).foregroundStyle(.white.opacity(0.15)))
+                    .ignoresSafeArea()
+            } else {
+                CameraPreview(session: rec.session).ignoresSafeArea()
+            }
+            VStack(spacing: 0) {
+                PrompterText(script: script, tokens: prompter.matcher.tokens,
+                             position: prompter.position, fontSize: fontSize)
+                    .containerRelativeFrame(.vertical) { h, _ in h * 0.4 }
+                    .background(.black.opacity(0.55))
+                if rec.isRecording {
+                    Text(heard.isEmpty ? speechStatus : "\(heard)  ·  \(speechStatus)")
+                        .font(.caption2).foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(1).padding(.top, 4)
+                }
+                Spacer()
+                controls
+            }
+        }
+        .statusBarHidden()
+        .task {
+            prompter.load(script)
+            rec.speech.onTranscript = { text in
+                prompter.hear(text)
+                heard = String(text.suffix(24))
+            }
+            rec.speech.onStatus = { text in
+                speechStatus = text
+            }
+            UIApplication.shared.isIdleTimerDisabled = true
+            if demo { await runDemo() } else { await rec.start() }
+        }
+        .onChange(of: script) { prompter.load(script) }
+        .sheet(isPresented: $editing) { ScriptEditor(script: $script, voiceMode: $voiceMode) }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 14) {
+            if !rec.message.isEmpty {
+                Text(rec.message).font(.footnote).padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.6), in: Capsule())
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "textformat.size")
+                Slider(value: $fontSize, in: 18...56)
+            }
+            HStack(spacing: 8) {
+                Image(systemName: rec.isExternalMic ? "mic.fill" : "iphone")
+                Text(rec.isExternalMic ? rec.inputName : "iPhone mic")
+                    .foregroundStyle(rec.isExternalMic ? .white : .orange)
+                    .lineLimit(1)
+                GeometryReader { g in
+                    Capsule().fill(.white.opacity(0.2))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(.green).frame(width: g.size.width * CGFloat(rec.level))
+                        }
+                }
+                .frame(height: 6)
+            }
+            .font(.footnote)
+            HStack {
+                Button { editing = true } label: {
+                    Image(systemName: "doc.text").font(.title2)
+                        .frame(width: 56, height: 56).background(.ultraThinMaterial, in: Circle())
+                }
+                .disabled(rec.isRecording)
+                Spacer()
+                Button(action: toggleRecording) {
+                    ZStack {
+                        Circle().stroke(.white, lineWidth: 4).frame(width: 78, height: 78)
+                        if rec.isRecording {
+                            RoundedRectangle(cornerRadius: 6).fill(.red).frame(width: 30, height: 30)
+                        } else {
+                            Circle().fill(.red).frame(width: 64, height: 64)
+                        }
+                    }
+                }
+                Spacer()
+                Menu {
+                    ForEach(rec.inputs, id: \.uid) { port in
+                        Button(port.portName) { rec.select(port) }
+                    }
+                } label: {
+                    Image(systemName: "mic").font(.title2)
+                        .frame(width: 56, height: 56).background(.ultraThinMaterial, in: Circle())
+                }
+                .disabled(rec.isRecording)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 20)
+    }
+
+    /// Simulator demo: no camera or mic, so it feeds recognizer-style partial transcripts
+    /// (one per word, with a homophone error) into the real matcher.
+    @MainActor private func runDemo() async {
+        rec.inputName = "DJI Mic 2"
+        rec.isExternalMic = true
+        try? await Task.sleep(for: .seconds(2))
+        rec.isRecording = true
+        let utterances = [
+            "大家好，我是Leo。今天我们辽一辽怎么申请清华",
+            "Most people think the hardest part is the exam it is not",
+            "真正难的是你的personal statement因为它要讲清楚你为什么来中国",
+        ]
+        for text in utterances {
+            for t in Tokenizer.tokenize(text) {
+                rec.speech.onTranscript?((text as NSString).substring(to: NSMaxRange(t.range)))
+                rec.level = Float.random(in: 0.4...0.9)
+                try? await Task.sleep(for: .milliseconds(t.key.count > 3 ? 420 : 280))
+            }
+            rec.level = 0.05
+            try? await Task.sleep(for: .milliseconds(700))
+        }
+        try? await Task.sleep(for: .seconds(1))
+        rec.isRecording = false
+        rec.message = "Saved to Photos"
+    }
+
+    private func toggleRecording() {
+        if rec.isRecording {
+            rec.stopRecording()
+        } else {
+            prompter.reset()
+            heard = ""
+            speechStatus = ""
+            rec.speechMode = voiceMode
+            rec.speech.contextualStrings = englishWords(in: script)
+            rec.startRecording()
+        }
+    }
+
+    /// English words of the script, as hints for the recognizers.
+    private func englishWords(in text: String) -> [String] {
+        var seen = Set<String>()
+        return text.split(whereSeparator: { !($0.isASCII && $0.isLetter) })
+            .map(String.init)
+            .filter { $0.count > 1 && seen.insert($0.lowercased()).inserted }
+            .prefix(100).map { $0 }
+    }
+}
+
+struct CameraPreview: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    final class PreviewView: UIView {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    }
+
+    func makeUIView(context: Context) -> PreviewView {
+        let v = PreviewView()
+        v.previewLayer.session = session
+        v.previewLayer.videoGravity = .resizeAspectFill
+        return v
+    }
+
+    func updateUIView(_ uiView: PreviewView, context: Context) {}
+}
+
+/// The script, near the camera. Read text dims; the current line sits near the top.
+struct PrompterText: UIViewRepresentable {
+    let script: String
+    let tokens: [ScriptToken]
+    let position: Int
+    let fontSize: Double
+
+    final class Coordinator {
+        var lastScript = ""
+        var lastPosition = -1
+        var lastFont = 0.0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UITextView {
+        let v = UITextView(usingTextLayoutManager: false)
+        v.isEditable = false
+        v.isSelectable = false
+        v.backgroundColor = .clear
+        v.showsVerticalScrollIndicator = false
+        v.textContainerInset = UIEdgeInsets(top: 16, left: 18, bottom: 600, right: 18)
+        return v
+    }
+
+    func updateUIView(_ v: UITextView, context: Context) {
+        let c = context.coordinator
+        guard script != c.lastScript || position != c.lastPosition || fontSize != c.lastFont else { return }
+        let textChanged = script != c.lastScript || fontSize != c.lastFont
+        c.lastScript = script
+        c.lastPosition = position
+        c.lastFont = fontSize
+
+        let length = (script as NSString).length
+        if textChanged {
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = fontSize * 0.35
+            v.attributedText = NSAttributedString(string: script, attributes: [
+                .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: para,
+            ])
+        }
+        // Recolor in place: replacing the text would reset the scroll position.
+        let readEnd = min(length, position > 0 && position <= tokens.count ? NSMaxRange(tokens[position - 1].range) : 0)
+        let storage = v.textStorage
+        storage.beginEditing()
+        storage.addAttribute(.foregroundColor, value: UIColor.white, range: NSRange(location: 0, length: length))
+        storage.addAttribute(.foregroundColor, value: UIColor.white.withAlphaComponent(0.35),
+                             range: NSRange(location: 0, length: readEnd))
+        storage.endEditing()
+
+        guard length > 0 else { return }
+        let animated = !textChanged
+        DispatchQueue.main.async {
+            let lm = v.layoutManager
+            lm.ensureLayout(for: v.textContainer)
+            let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: min(readEnd, length - 1), length: 1),
+                                       actualCharacterRange: nil)
+            let rect = lm.boundingRect(forGlyphRange: glyphs, in: v.textContainer)
+            // Keep one read line above the current line.
+            let y = position == 0 ? 0 : max(0, rect.minY + v.textContainerInset.top - fontSize * 1.6)
+            if abs(v.contentOffset.y - y) > 1 {
+                v.setContentOffset(CGPoint(x: 0, y: y), animated: animated)
+            }
+        }
+    }
+}
+
+struct ScriptEditor: View {
+    @Binding var script: String
+    @Binding var voiceMode: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                Picker("Voice", selection: $voiceMode) {
+                    Text("中文 + English words").tag("zh")
+                    Text("English").tag("en")
+                    Text("Both").tag("both")
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                TextEditor(text: $script)
+                    .font(.body)
+                    .padding(.horizontal)
+            }
+            .navigationTitle("Script")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Paste") { if let s = UIPasteboard.general.string { script = s } }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}
+
+let sampleScript = """
+大家好，我是 Leo。今天我们聊一聊怎么申请清华。
+Most people think the hardest part is the exam. It is not.
+真正难的是你的 personal statement，因为它要讲清楚你为什么来中国。
+"""

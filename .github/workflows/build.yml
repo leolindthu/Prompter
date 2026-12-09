@@ -1,0 +1,61 @@
+name: Prompter iOS build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - name: Unit tests (simulator)
+        run: |
+          SIM=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+( Pro)? \(' | sed 's/ ($//')
+          echo "Simulator: $SIM"
+          xcodebuild test -project Prompter.xcodeproj -scheme Prompter \
+            -destination "platform=iOS Simulator,name=$SIM" CODE_SIGNING_ALLOWED=NO | tail -60
+      - name: Device build (unsigned)
+        run: |
+          xcodebuild build -project Prompter.xcodeproj -scheme Prompter -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tail -30
+          mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/Prompter.app Payload/
+          zip -qr Prompter-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prompter-unsigned-ipa
+          path: Prompter-unsigned.ipa
+  demo:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - name: Record simulator demo
+        run: |
+          SIM=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//')
+          echo "Simulator: $SIM"
+          xcodebuild build -project Prompter.xcodeproj -scheme Prompter -destination "platform=iOS Simulator,name=$SIM" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tail -5
+          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
+          xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/Prompter.app
+          xcrun simctl privacy booted grant all app.libra8269.forest1037 || true
+          xcrun simctl launch booted app.libra8269.forest1037 -demo; sleep 15; xcrun simctl terminate booted app.libra8269.forest1037
+          xcrun simctl io booted recordVideo --codec=h264 --force demo.mp4 & REC=$!
+          sleep 2
+          xcrun simctl launch booted app.libra8269.forest1037 -demo
+          sleep 9; xcrun simctl io booted screenshot shot.png
+          sleep 22
+          kill -INT $REC; wait $REC || true
+          ls ~/Library/Logs/DiagnosticReports | grep -i prompter || echo "no crash reports"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prompter-demo
+          path: |
+            demo.mp4
+            shot.png
