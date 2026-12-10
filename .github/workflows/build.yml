@@ -64,6 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         variant: [clean, stress]
+        voice: [zh, both]
     runs-on: macos-15
     defaults:
       run:
@@ -94,7 +95,7 @@ jobs:
           cp hard.aiff "$DOCS/"; cp tests/hard_script.txt "$DOCS/"
           xcrun simctl io booted recordVideo --codec=h264 --force speechtest.mp4 & REC=$!
           sleep 2
-          xcrun simctl launch booted "$APP" -speechtest hard.aiff -script hard_script.txt
+          xcrun simctl launch booted "$APP" -speechtest hard.aiff -script hard_script.txt -voice ${{ matrix.voice }}
           for i in $(seq 1 90); do [ -f "$DOCS/speechtest.txt" ] && break; sleep 2; done
           kill -INT $REC; wait $REC || true
           cp "$DOCS/speechtest.txt" . || echo "no log"
@@ -103,7 +104,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Prompter-speechtest-${{ matrix.variant }}
+          name: Prompter-speechtest-${{ matrix.variant }}-${{ matrix.voice }}
           path: |
             speechtest.mp4
             speechtest.txt

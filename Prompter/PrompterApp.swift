@@ -228,6 +228,9 @@ struct ContentView: View {
         prompter.reset()
         rec.isRecording = true
         rec.speech.contextualStrings = englishWords(in: script)
+        // Optional "-voice zh|en|both" overrides the saved voice mode.
+        if let v = args.firstIndex(of: "-voice"), v + 1 < args.count { voiceMode = args[v + 1] }
+        log += "voice: \(voiceMode)\n"
         rec.speech.start(mode: voiceMode)
         do {
             let asset = AVURLAsset(url: docs.appendingPathComponent(name))
