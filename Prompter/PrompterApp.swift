@@ -47,6 +47,7 @@ struct ContentView: View {
     @AppStorage("boxWidth") private var boxWidth = 1.0
     @State private var dragStart: (top: Double, height: Double, width: Double)?
     @State private var editing = false
+    @State private var editorTab = "script"
     @State private var heard = ""
     @State private var speechStatus = ""
     private let demo = ProcessInfo.processInfo.arguments.contains("-demo") || speechTestFile != nil
@@ -108,7 +109,7 @@ struct ContentView: View {
         }
         .onChange(of: script) { prompter.load(script) }
         .onChange(of: scenePhase) { if scenePhase == .active { Task { await inbox.refresh() } } }
-        .sheet(isPresented: $editing) { ScriptEditor(script: $script, voiceMode: $voiceMode, inbox: inbox) }
+        .sheet(isPresented: $editing) { ScriptEditor(script: $script, voiceMode: $voiceMode, inbox: inbox, tab: $editorTab) }
     }
 
     /// Drag to move the box up or down. Double-tap to reset the layout.
@@ -143,12 +144,13 @@ struct ContentView: View {
 
     private var controls: some View {
         VStack(spacing: 14) {
-            if let new = inbox.unseen, !rec.isRecording {
+            if inbox.newCount > 0, !rec.isRecording {
                 HStack(spacing: 10) {
-                    Button { script = new.text; inbox.seenID = new.id } label: {
-                        Label("New script: \(new.title)", systemImage: "tray.and.arrow.down.fill").lineLimit(1)
+                    Button { editorTab = "inbox"; editing = true } label: {
+                        Label(inbox.newCount == 1 ? "New script: \(inbox.scripts[0].title)" : "\(inbox.newCount) new scripts",
+                              systemImage: "tray.and.arrow.down.fill").lineLimit(1)
                     }
-                    Button { inbox.seenID = new.id } label: { Image(systemName: "xmark") }
+                    Button { inbox.markAllSeen() } label: { Image(systemName: "xmark") }
                 }
                 .font(.footnote.weight(.semibold))
                 .padding(.horizontal, 14).padding(.vertical, 8)
@@ -189,7 +191,7 @@ struct ContentView: View {
                 }
             }
             HStack {
-                Button { editing = true } label: {
+                Button { editorTab = "script"; editing = true } label: {
                     Image(systemName: "doc.text").font(.title2)
                         .frame(width: 52, height: 52).background(.ultraThinMaterial, in: Circle())
                 }
@@ -314,7 +316,11 @@ struct ContentView: View {
     /// (one per word, with a homophone error) into the real matcher.
     @MainActor private func runDemo() async {
         rec.zoomOptions = [0.5, 1, 2, 3]
-        inbox.scripts = [SentScript(id: 1, title: "清华申请 口播", text: sampleScript)]
+        inbox.scripts = [
+            SentScript(id: 3, title: "清华申请 口播", text: sampleScript, created_at: "2026-12-10T08:05:00Z"),
+            SentScript(id: 2, title: "Why China, not the US", text: "Most of my friends went to the US.\n我选择了中国。", created_at: "2026-12-10T08:04:00Z"),
+            SentScript(id: 1, title: "HSK 五级 30 天", text: "HSK 五级其实没有你想的那么难。", created_at: "2026-12-10T08:03:00Z"),
+        ]
         rec.inputName = "DJI Mic 2"
         rec.isExternalMic = true
         try? await Task.sleep(for: .seconds(2))
@@ -336,6 +342,9 @@ struct ContentView: View {
         try? await Task.sleep(for: .seconds(1))
         rec.isRecording = false
         rec.message = "Saved to Photos"
+        try? await Task.sleep(for: .seconds(3))
+        editorTab = "inbox"
+        editing = true
     }
 
     private func toggleRecording() {
@@ -487,41 +496,86 @@ struct ScriptEditor: View {
     @Binding var script: String
     @Binding var voiceMode: String
     @ObservedObject var inbox: ScriptInbox
+    @Binding var tab: String // "script" or "inbox"
+    @State private var newSince = 0 // scripts above this id show a blue dot
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
-                Picker("Voice", selection: $voiceMode) {
-                    Text("中英混合 (best)").tag("both")
-                    Text("中文").tag("zh")
-                    Text("English").tag("en")
+                Picker("Page", selection: $tab) {
+                    Text("Script").tag("script")
+                    Text(inbox.newCount > 0 ? "Inbox (\(inbox.newCount) new)" : "Inbox (\(inbox.scripts.count))").tag("inbox")
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
-                TextEditor(text: $script)
-                    .font(.body)
-                    .padding(.horizontal)
+                if tab == "inbox" { inboxList } else { editor }
             }
-            .task { await inbox.refresh() }
+            .task {
+                newSince = inbox.seenID
+                await inbox.refresh()
+                if tab == "inbox" { inbox.markAllSeen() }
+            }
+            .onChange(of: tab) { if tab == "inbox" { inbox.markAllSeen() } }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Paste") { if let s = UIPasteboard.general.string { script = s } }
-                }
-                ToolbarItem(placement: .principal) {
-                    Menu {
-                        ForEach(inbox.scripts) { item in
-                            Button(item.title) { script = item.text; inbox.seenID = max(inbox.seenID, item.id) }
-                        }
-                        if inbox.scripts.isEmpty { Text(inbox.status.isEmpty ? "No sent scripts yet" : inbox.status) }
-                    } label: {
-                        Label("Sent scripts", systemImage: "tray.full")
+                    if tab == "script" {
+                        Button("Paste") { if let s = UIPasteboard.general.string { script = s } }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
             }
         }
+    }
+
+    private var editor: some View {
+        VStack(spacing: 8) {
+            Picker("Voice", selection: $voiceMode) {
+                Text("中英混合 (best)").tag("both")
+                Text("中文").tag("zh")
+                Text("English").tag("en")
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            TextEditor(text: $script)
+                .font(.body)
+                .padding(.horizontal)
+        }
+    }
+
+    /// Every script sent to the inbox, newest first. Tap to load, swipe to delete.
+    private var inboxList: some View {
+        List {
+            if inbox.scripts.isEmpty {
+                Text(inbox.status.isEmpty ? "No scripts yet. Ask Claude to send one to Prompter." : inbox.status)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(inbox.scripts) { item in
+                Button {
+                    script = item.text
+                    tab = "script"
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Circle().fill(item.id > newSince ? Color.blue : Color.clear).frame(width: 8, height: 8).padding(.top, 6)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title).font(.headline).lineLimit(1)
+                            Text(item.text.replacingOccurrences(of: "\n", with: " "))
+                                .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                            Text(item.dateText).font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        Spacer(minLength: 0)
+                        if item.text == script { Image(systemName: "checkmark").foregroundStyle(.green) }
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
+            .onDelete { rows in
+                for r in rows { let item = inbox.scripts[r]; Task { await inbox.delete(item) } }
+            }
+        }
+        .listStyle(.plain)
+        .refreshable { await inbox.refresh() }
     }
 }
 

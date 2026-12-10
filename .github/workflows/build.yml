@@ -50,7 +50,7 @@ jobs:
           sleep 2
           xcrun simctl launch booted app.libra8269.forest1037 -demo
           sleep 9; xcrun simctl io booted screenshot shot.png
-          sleep 22
+          sleep 32; xcrun simctl io booted screenshot inbox.png
           kill -INT $REC; wait $REC || true
           ls ~/Library/Logs/DiagnosticReports | grep -i prompter || echo "no crash reports"
       - uses: actions/upload-artifact@v4
@@ -59,6 +59,7 @@ jobs:
           path: |
             demo.mp4
             shot.png
+            inbox.png
   speechtest:
     strategy:
       fail-fast: false
