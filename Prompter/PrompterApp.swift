@@ -348,7 +348,16 @@ struct ContentView: View {
         return text.split(whereSeparator: { !($0.isASCII && $0.isLetter) })
             .map(String.init)
             .filter { $0.count > 1 && seen.insert($0.lowercased()).inserted }
-            .prefix(100).map { $0 }
+            .prefix(60).map { $0 } + chinesePhrases(in: text)
+    }
+
+    /// Chinese clauses of the script (2 to 12 characters), as extra hints for the recognizer.
+    private func chinesePhrases(in text: String) -> [String] {
+        var seen = Set<String>()
+        return text.split(whereSeparator: { !Tokenizer.isHan($0) })
+            .map(String.init)
+            .filter { (2...12).contains($0.count) && seen.insert($0).inserted }
+            .prefix(40).map { $0 }
     }
 }
 
