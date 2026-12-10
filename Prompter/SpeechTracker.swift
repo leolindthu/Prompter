@@ -57,19 +57,20 @@ final class SpeechTracker {
     /// mode: "zh", "en" or "both". Call on the main queue.
     func start(mode: String) {
         let locales = mode == "en" ? ["en-US"] : mode == "both" ? ["zh-CN", "en-US"] : ["zh-CN"]
+        var newLanes = locales.compactMap { Lane(locale: $0) }
+        if newLanes.count > 1, let en = newLanes.first(where: { $0.locale.hasPrefix("en") }),
+           !en.recognizer.supportsOnDeviceRecognition {
+            // Without on-device English, a second lane only breaks the first one.
+            newLanes.removeAll { $0 === en }
+            status("English on-device recognition not available; using Chinese only")
+        }
         lock.lock()
-        lanes = locales.compactMap { Lane(locale: $0) }
+        lanes = newLanes
         lock.unlock()
         active = true
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
             status("Speech recognition is off: Settings > Prompter > Speech Recognition")
             return
-        }
-        if lanes.count > 1, let en = lanes.first(where: { $0.locale.hasPrefix("en") }),
-           !en.recognizer.supportsOnDeviceRecognition {
-            // Without on-device English, a second lane only breaks the first one.
-            lanes.removeAll { $0 === en }
-            status("English on-device recognition not available; using Chinese only")
         }
         if lanes.isEmpty { status("No speech recognizer for this language on this iPhone") }
         lanes.forEach { begin($0) }
