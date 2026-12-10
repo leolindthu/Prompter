@@ -65,6 +65,12 @@ final class SpeechTracker {
             status("Speech recognition is off: Settings > Prompter > Speech Recognition")
             return
         }
+        if lanes.count > 1, let en = lanes.first(where: { $0.locale.hasPrefix("en") }),
+           !en.recognizer.supportsOnDeviceRecognition {
+            // Without on-device English, a second lane only breaks the first one.
+            lanes.removeAll { $0 === en }
+            status("English on-device recognition not available; using Chinese only")
+        }
         if lanes.isEmpty { status("No speech recognizer for this language on this iPhone") }
         lanes.forEach { begin($0) }
         watchdog?.invalidate()
@@ -165,8 +171,12 @@ final class SpeechTracker {
         req.shouldReportPartialResults = true
         req.taskHint = .dictation
         req.contextualStrings = contextualStrings
-        // Let iOS choose on-device or server. Forcing on-device fails silently
-        // when the language model is not downloaded.
+        // One language: iOS chooses on-device or server (forcing on-device fails silently
+        // when the model is not downloaded). "Both": two server tasks at once kill each other
+        // (error 209), so the English lane runs on the iPhone.
+        if lanes.count > 1, lane.locale.hasPrefix("en"), lane.recognizer.supportsOnDeviceRecognition {
+            req.requiresOnDeviceRecognition = true
+        }
 
         // Keep the last words heard (from this task or, after a silent task, the one before).
         lane.carry = String((lane.carry + " " + lane.lastText).suffix(Self.carryLength))
