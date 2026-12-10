@@ -123,4 +123,14 @@ final class MatcherTests: XCTestCase {
         XCTAssertFalse(m.update(transcript: "四四四"))
         XCTAssertEqual(m.position, 0)
     }
+
+    func testNoBackJumpOnGarbageAfterOldSentence() {
+        // Seen in the speech test: the recognizer kept an old sentence and added English noise.
+        let m = ScriptMatcher(script: "很多人以为最难的是考试其实不是。The hardest part is explaining why. 所以你的文书必须在第一段就抓住他们。")
+        m.update(transcript: "很多人以为最难的是考试其实不是 the hardest part is explaining why 所以你的文书必须在第一段")
+        let ahead = m.position
+        XCTAssertGreaterThan(ahead, 25)
+        XCTAssertFalse(m.update(transcript: "很多人以为最难的是考试其实不是 want to percent stay meant"))
+        XCTAssertEqual(m.position, ahead)
+    }
 }

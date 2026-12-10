@@ -261,6 +261,7 @@ struct ContentView: View {
             speechStatus = st
             log += "status: \(st)\n"
         }
+        rec.speech.onDebug = { d in log += String(format: "t=%.2f ", Date().timeIntervalSince(t0)) + d + "\n" }
         log += "authorized: \(await rec.speech.requestAccess())\n"
         rec.inputName = "Test audio"
         rec.isExternalMic = true

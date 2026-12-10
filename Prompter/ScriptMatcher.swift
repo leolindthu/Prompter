@@ -152,6 +152,7 @@ final class ScriptMatcher {
         let n = tail.count, m = window.count
         var prev = [Int](repeating: 0, count: m + 1)
         var best = [Int](repeating: 0, count: m + 1)
+        var endsOnMatch = [Int](repeating: 0, count: m + 1) // alignments whose last heard token matches
         for i in 1...n {
             var cur = [Int](repeating: 0, count: m + 1)
             for j in 1...m {
@@ -159,6 +160,7 @@ final class ScriptMatcher {
                 let diag = prev[j - 1] + score
                 cur[j] = max(0, diag, prev[j] - 1, cur[j - 1] - 1)
                 if i >= n - 1 { best[j] = max(best[j], cur[j]) }
+                if i == n && score > 0 { endsOnMatch[j] = max(0, diag) }
             }
             prev = cur
         }
@@ -166,11 +168,14 @@ final class ScriptMatcher {
         // Pick the strongest end point that clears its distance bar; prefer near ones on ties.
         var chosen: Int?
         var chosenValue = Double.leastNormalMagnitude
-        for j in 1...m where best[j] > 0 {
+        for j in 1...m where best[j] > 0 || endsOnMatch[j] > 0 {
             let newPos = lo + j
             let d = newPos - position
-            guard best[j] >= Self.requiredScore(d) else { continue }
-            let value = Double(best[j]) - Double(abs(d)) / 50
+            // Back jumps only on a clean match up to the last word heard; garbage after
+            // an old sentence must not pull the place back.
+            let score = d < 0 ? endsOnMatch[j] : best[j]
+            guard score >= Self.requiredScore(d) else { continue }
+            let value = Double(score) - Double(abs(d)) / 50
             if chosen == nil || value > chosenValue {
                 chosen = newPos
                 chosenValue = value
