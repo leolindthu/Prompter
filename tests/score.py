@@ -9,12 +9,14 @@ ends = json.load(open("hard_timing.json"))
 line_end = {int(k): int(n) for k, n in re.findall(r"lineEnd (\d+) (\d+)", log)}
 track = [(float(t), int(p)) for t, p in re.findall(r"t=([\d.]+) pos=(\d+)", log)]
 ok = 0
+lags = []
 for (lang, text, target), end in zip(spoken, ends):
     need = line_end[target] - 1  # allow the last token to be missing
     hit = next((t for t, p in track if p >= need), None)
     good = hit is not None and hit <= end + 3.0
     ok += good
     lag = "never" if hit is None else f"{hit - end:+.1f}s"
+    lags.append(min(10.0, hit - end) if hit is not None else 10.0)
     print(f"{'OK ' if good else 'MISS'} line {target:2d} ({lang}) reached {lag}")
 final = track[-1][1] if track else 0
-print(f"SCORE {ok}/{len(spoken)} lines on time; final position {final}/{line_end[max(line_end)]}")
+print(f"SCORE {ok}/{len(spoken)} lines on time; mean lag {sum(lags)/len(lags):.2f}s; final position {final}/{line_end[max(line_end)]}")
