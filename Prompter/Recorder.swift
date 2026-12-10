@@ -2,7 +2,8 @@ import AVFoundation
 import Photos
 import SwiftUI
 
-/// Front camera + chosen microphone, written to a .mov with AVAssetWriter.
+/// Front or back camera + chosen microphone, written to a .mov with AVAssetWriter.
+/// The camera can flip and zoom while recording; the take continues in one file.
 /// The same audio buffers also go to the speech recognizers.
 final class Recorder: NSObject, ObservableObject,
     AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
@@ -13,6 +14,15 @@ final class Recorder: NSObject, ObservableObject,
     @Published var isExternalMic = false
     @Published var level: Float = 0 // 0...1
     @Published var message = ""
+    @Published var front = true
+    @Published var zoom: Double = 1          // as the Camera app shows it: 0.5, 1, 2, 3 ...
+    @Published var zoomOptions: [Double] = [1]
+    @Published var stabilize = UserDefaults.standard.object(forKey: "stabilize") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(stabilize, forKey: "stabilize")
+            queue.async { self.session.beginConfiguration(); self.configureVideoConnection(); self.session.commitConfiguration() }
+        }
+    }
 
     let session = AVCaptureSession()
     let speech = SpeechTracker()
@@ -29,6 +39,11 @@ final class Recorder: NSObject, ObservableObject,
     private var audioIn: AVAssetWriterInput?
     private var sessionStarted = false
     private var recording = false
+    private var stopAt: CMTime?
+    private var take = 0 // counts takes, so a late finish never ends the next take
+    private var videoInput: AVCaptureDeviceInput?
+    private var zoomBase: CGFloat = 1   // device zoom factor that the Camera app calls 1x
+    private var pinchStart: CGFloat = 1
 
     // MARK: Setup
 
@@ -83,10 +98,6 @@ final class Recorder: NSObject, ObservableObject,
         session.automaticallyConfiguresApplicationAudioSession = false
         session.sessionPreset = session.canSetSessionPreset(.hd1920x1080) ? .hd1920x1080 : .high
 
-        if let cam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front),
-           let input = try? AVCaptureDeviceInput(device: cam), session.canAddInput(input) {
-            session.addInput(input)
-        }
         if let mic = AVCaptureDevice.default(for: .audio),
            let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
             session.addInput(input)
@@ -95,16 +106,116 @@ final class Recorder: NSObject, ObservableObject,
         videoOut.alwaysDiscardsLateVideoFrames = false
         videoOut.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOut) { session.addOutput(videoOut) }
-        if let c = videoOut.connection(with: .video) {
-            if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 } // portrait
-            if c.isVideoMirroringSupported {
-                c.automaticallyAdjustsVideoMirroring = false
-                c.isVideoMirrored = true // the take looks like the preview
-            }
-        }
         audioOut.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(audioOut) { session.addOutput(audioOut) }
         session.commitConfiguration()
+        useCamera(front: true)
+    }
+
+    // MARK: Camera, zoom, stabilization
+
+    /// Back: the multi-lens camera, so 0.5x and the tele lens work like the Camera app.
+    private func camera(front: Bool) -> AVCaptureDevice? {
+        if front { return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) }
+        let types: [AVCaptureDevice.DeviceType] = [.builtInTripleCamera, .builtInDualWideCamera,
+                                                   .builtInDualCamera, .builtInWideAngleCamera]
+        return AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .back)
+            .devices.first
+    }
+
+    /// Flip between front and back. Works while recording: the take continues.
+    func flip() {
+        let toFront = !front
+        queue.async { self.useCamera(front: toFront) }
+    }
+
+    /// Runs on `queue`.
+    private func useCamera(front toFront: Bool) {
+        guard let dev = camera(front: toFront), let input = try? AVCaptureDeviceInput(device: dev) else {
+            DispatchQueue.main.async { self.message = "This camera is not available." }
+            return
+        }
+        session.beginConfiguration()
+        if let old = videoInput { session.removeInput(old) }
+        if session.canAddInput(input) {
+            session.addInput(input)
+            videoInput = input
+        } else if let old = videoInput {
+            session.addInput(old)
+        }
+        configureVideoConnection()
+        session.commitConfiguration()
+
+        // Zoom steps as the Camera app shows them.
+        let lenses = dev.constituentDevices.map(\.deviceType)
+        let switches = dev.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+        let hasUltraWide = lenses.contains(.builtInUltraWideCamera)
+        let base: CGFloat = hasUltraWide ? (switches.first ?? 2) : 1
+        var options: [Double] = hasUltraWide ? [0.5, 1, 2] : [1, 2]
+        if lenses.contains(.builtInTelephotoCamera), let tele = switches.last {
+            options.append(Double(tele / base)) // 3x or 5x lens
+        } else if !toFront {
+            options.append(4)
+        }
+        let maxZoom = min(dev.maxAvailableVideoZoomFactor, dev.activeFormat.videoMaxZoomFactor)
+        options = options.filter { CGFloat($0) * base <= maxZoom }
+        if (try? dev.lockForConfiguration()) != nil {
+            dev.videoZoomFactor = max(dev.minAvailableVideoZoomFactor, min(base, maxZoom))
+            dev.unlockForConfiguration()
+        }
+        zoomBase = base
+        DispatchQueue.main.async {
+            self.front = toFront
+            self.zoomOptions = options
+            self.zoom = 1
+        }
+    }
+
+    /// Runs inside a session configuration on `queue`.
+    private func configureVideoConnection() {
+        guard let c = videoOut.connection(with: .video) else { return }
+        if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 } // portrait
+        if c.isVideoMirroringSupported {
+            c.automaticallyAdjustsVideoMirroring = false
+            c.isVideoMirrored = videoInput?.device.position == .front // the take looks like the preview
+        }
+        if c.isVideoStabilizationSupported {
+            c.preferredVideoStabilizationMode = stabilize ? bestStabilization() : .off
+        }
+    }
+
+    private func bestStabilization() -> AVCaptureVideoStabilizationMode {
+        guard let format = videoInput?.device.activeFormat else { return .auto }
+        for mode in [AVCaptureVideoStabilizationMode.cinematicExtended, .cinematic, .standard]
+        where format.isVideoStabilizationModeSupported(mode) { return mode }
+        return .auto
+    }
+
+    /// Tap a zoom step: a smooth move to it.
+    func setZoom(_ value: Double) {
+        zoom = value
+        queue.async {
+            guard let dev = self.videoInput?.device, (try? dev.lockForConfiguration()) != nil else { return }
+            let target = max(dev.minAvailableVideoZoomFactor,
+                             min(CGFloat(value) * self.zoomBase, dev.maxAvailableVideoZoomFactor))
+            dev.ramp(toVideoZoomFactor: target, withRate: 8)
+            dev.unlockForConfiguration()
+        }
+    }
+
+    /// Pinch on the camera image. `scale` is relative to the start of the pinch.
+    func pinch(began: Bool, scale: CGFloat) {
+        queue.async {
+            guard let dev = self.videoInput?.device else { return }
+            if began { self.pinchStart = dev.videoZoomFactor }
+            let maxZoom = min(dev.maxAvailableVideoZoomFactor, self.zoomBase * 10)
+            let f = max(dev.minAvailableVideoZoomFactor, min(self.pinchStart * scale, maxZoom))
+            guard (try? dev.lockForConfiguration()) != nil else { return }
+            dev.videoZoomFactor = f
+            dev.unlockForConfiguration()
+            let shown = Double(f / self.zoomBase)
+            DispatchQueue.main.async { self.zoom = shown }
+        }
     }
 
     // MARK: Microphone
@@ -166,6 +277,8 @@ final class Recorder: NSObject, ObservableObject,
                 self.videoIn = v
                 self.audioIn = a
                 self.sessionStarted = false
+                self.stopAt = nil
+                self.take += 1
                 self.recording = true
             } catch {
                 DispatchQueue.main.async {
@@ -180,23 +293,36 @@ final class Recorder: NSObject, ObservableObject,
         isRecording = false
         speech.stop()
         queue.async {
-            self.recording = false
-            guard let w = self.writer else { return }
-            self.writer = nil
-            guard self.sessionStarted else { w.cancelWriting(); return }
-            self.videoIn?.markAsFinished()
-            self.audioIn?.markAsFinished()
-            w.finishWriting {
-                if w.status == .completed { self.saveToPhotos(w.outputURL) } else {
-                    DispatchQueue.main.async { self.message = "Save failed: \(w.error?.localizedDescription ?? "unknown")" }
-                }
+            // Stabilized video comes in late. Keep its frames up to the stop time, then finish.
+            self.stopAt = CMClockGetTime(self.session.synchronizationClock ?? CMClockGetHostTimeClock())
+            let thisTake = self.take
+            self.queue.asyncAfter(deadline: .now() + 1.5) { if self.take == thisTake { self.finishWriting() } }
+        }
+    }
+
+    /// Runs on `queue`.
+    private func finishWriting() {
+        recording = false
+        stopAt = nil
+        guard let w = writer else { return }
+        writer = nil
+        guard sessionStarted else { w.cancelWriting(); return }
+        videoIn?.markAsFinished()
+        audioIn?.markAsFinished()
+        w.finishWriting {
+            if w.status == .completed { self.saveToPhotos(w.outputURL) } else {
+                DispatchQueue.main.async { self.message = "Save failed: \(w.error?.localizedDescription ?? "unknown")" }
             }
         }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from connection: AVCaptureConnection) {
-        if output === audioOut, recording { speech.append(sb) }
+        if output === audioOut, recording, stopAt == nil { speech.append(sb) }
         guard recording, let w = writer, w.status == .writing else { return }
+        if let stop = stopAt, CMSampleBufferGetPresentationTimeStamp(sb) >= stop {
+            if output === videoOut { finishWriting() }
+            return
+        }
         if output === videoOut {
             if !sessionStarted {
                 w.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sb))

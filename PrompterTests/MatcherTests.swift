@@ -96,4 +96,31 @@ final class MatcherTests: XCTestCase {
         m.jump(to: m.tokenIndex(atCharacter: offset))
         XCTAssertEqual(m.tokens[m.position].key, "personal")
     }
+    func testNumbersAsDigits() {
+        XCTAssertEqual(Tokenizer.numberKeys("15"), ["shi", "wu"])
+        XCTAssertEqual(Tokenizer.numberKeys("25"), ["er", "shi", "wu"])
+        XCTAssertEqual(Tokenizer.numberKeys("2026"), ["er", "ling", "er", "liu"])
+        let m = ScriptMatcher(script: "最好在申请之前就考到五级，然后再写文书。")
+        m.update(transcript: "最好在申请之前就考到5级")
+        XCTAssertEqual(m.position, 12)
+    }
+
+    func testLooseMatches() {
+        XCTAssertEqual(Tokenizer.loose("shi"), Tokenizer.loose("si"))
+        XCTAssertEqual(Tokenizer.loose("qing"), Tokenizer.loose("qin"))
+        XCTAssertEqual(Tokenizer.loose("nan"), Tokenizer.loose("lan"))
+        XCTAssertEqual(Tokenizer.loose("statements"), Tokenizer.loose("statement"))
+        // Recognizer writes plural and flat-tongue forms; tracking still moves.
+        let m = ScriptMatcher(script: "send your applications to three colleges before the deadline")
+        m.update(transcript: "send your application to three college before")
+        XCTAssertEqual(m.position, 7)
+    }
+
+    func testLooseDoesNotJumpFar() {
+        // Near matches alone are too weak to jump far ahead.
+        let script = (1...40).map { "word\($0)" }.joined(separator: " ") + " 是十四个"
+        let m = ScriptMatcher(script: script)
+        XCTAssertFalse(m.update(transcript: "四四四"))
+        XCTAssertEqual(m.position, 0)
+    }
 }

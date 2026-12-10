@@ -36,6 +36,8 @@ final class Prompter: ObservableObject {
 struct ContentView: View {
     @StateObject private var rec = Recorder()
     @StateObject private var prompter = Prompter()
+    @StateObject private var inbox = ScriptInbox()
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("script") private var script = sampleScript
     @AppStorage("fontSize") private var fontSize = 30.0
     @AppStorage("voiceMode") private var voiceMode = "zh"
@@ -56,7 +58,7 @@ struct ContentView: View {
                     .overlay(Image(systemName: "person.fill").font(.system(size: 220)).foregroundStyle(.white.opacity(0.15)))
                     .ignoresSafeArea()
             } else {
-                CameraPreview(session: rec.session).ignoresSafeArea()
+                CameraPreview(session: rec.session, onPinch: { rec.pinch(began: $0, scale: $1) }).ignoresSafeArea()
             }
             GeometryReader { geo in
                 let W = geo.size.width, H = geo.size.height
@@ -68,7 +70,7 @@ struct ContentView: View {
                         .frame(width: w, height: h)
                         .background(.black.opacity(0.55))
                         .clipShape(RoundedRectangle(cornerRadius: boxWidth < 0.99 ? 14 : 0))
-                        .overlay(alignment: .bottom) { moveHandle(screenHeight: H) }
+                        .overlay(alignment: .bottom) { moveHandle(screenHeight: H).offset(y: 28) } // below the text
                         .overlay(alignment: .bottomTrailing) { resizeHandle(screenWidth: W, screenHeight: H) }
                         .offset(x: (W - w) / 2, y: H * boxTop)
                     if rec.isRecording {
@@ -76,7 +78,7 @@ struct ContentView: View {
                             .font(.caption2).foregroundStyle(.white.opacity(0.7))
                             .lineLimit(1)
                             .frame(width: W)
-                            .offset(y: H * boxTop + h + 6)
+                            .offset(y: H * boxTop + h + 34)
                     }
                 }
             }
@@ -96,10 +98,12 @@ struct ContentView: View {
                 speechStatus = text
             }
             UIApplication.shared.isIdleTimerDisabled = true
+            if !demo { await inbox.refresh() }
             if let file = speechTestFile { await runSpeechTest(file) } else if demo { await runDemo() } else { await rec.start() }
         }
         .onChange(of: script) { prompter.load(script) }
-        .sheet(isPresented: $editing) { ScriptEditor(script: $script, voiceMode: $voiceMode) }
+        .onChange(of: scenePhase) { if scenePhase == .active { Task { await inbox.refresh() } } }
+        .sheet(isPresented: $editing) { ScriptEditor(script: $script, voiceMode: $voiceMode, inbox: inbox) }
     }
 
     /// Drag to move the box up or down. Double-tap to reset the layout.
@@ -134,6 +138,17 @@ struct ContentView: View {
 
     private var controls: some View {
         VStack(spacing: 14) {
+            if let new = inbox.unseen, !rec.isRecording {
+                HStack(spacing: 10) {
+                    Button { script = new.text; inbox.seenID = new.id } label: {
+                        Label("New script: \(new.title)", systemImage: "tray.and.arrow.down.fill").lineLimit(1)
+                    }
+                    Button { inbox.seenID = new.id } label: { Image(systemName: "xmark") }
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.blue.opacity(0.85), in: Capsule())
+            }
             if !rec.message.isEmpty {
                 Text(rec.message).font(.footnote).padding(.horizontal, 12).padding(.vertical, 6)
                     .background(.black.opacity(0.6), in: Capsule())
@@ -156,12 +171,32 @@ struct ContentView: View {
                 .frame(height: 6)
             }
             .font(.footnote)
+            HStack(spacing: 8) {
+                ForEach(rec.zoomOptions, id: \.self) { z in
+                    let on = abs(rec.zoom - z) < 0.05
+                    Button { rec.setZoom(z) } label: {
+                        Text(on ? String(format: "%gx", z) : String(format: "%g", z))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(on ? .yellow : .white)
+                            .frame(width: on ? 40 : 34, height: on ? 40 : 34)
+                            .background(.black.opacity(0.5), in: Circle())
+                    }
+                }
+            }
             HStack {
                 Button { editing = true } label: {
                     Image(systemName: "doc.text").font(.title2)
-                        .frame(width: 56, height: 56).background(.ultraThinMaterial, in: Circle())
+                        .frame(width: 52, height: 52).background(.ultraThinMaterial, in: Circle())
                 }
                 .disabled(rec.isRecording)
+                Button { rec.stabilize.toggle() } label: {
+                    VStack(spacing: 1) {
+                        Image(systemName: "hand.raised.fill").font(.system(size: 15))
+                        Text(rec.stabilize ? "防抖" : "Off").font(.system(size: 9, weight: .bold))
+                    }
+                    .foregroundStyle(rec.stabilize ? .yellow : .white)
+                    .frame(width: 52, height: 52).background(.ultraThinMaterial, in: Circle())
+                }
                 Spacer()
                 Button(action: toggleRecording) {
                     ZStack {
@@ -174,13 +209,17 @@ struct ContentView: View {
                     }
                 }
                 Spacer()
+                Button { rec.flip() } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title2)
+                        .frame(width: 52, height: 52).background(.ultraThinMaterial, in: Circle())
+                }
                 Menu {
                     ForEach(rec.inputs, id: \.uid) { port in
                         Button(port.portName) { rec.select(port) }
                     }
                 } label: {
                     Image(systemName: "mic").font(.title2)
-                        .frame(width: 56, height: 56).background(.ultraThinMaterial, in: Circle())
+                        .frame(width: 52, height: 52).background(.ultraThinMaterial, in: Circle())
                 }
                 .disabled(rec.isRecording)
             }
@@ -265,6 +304,8 @@ struct ContentView: View {
     /// Simulator demo: no camera or mic, so it feeds recognizer-style partial transcripts
     /// (one per word, with a homophone error) into the real matcher.
     @MainActor private func runDemo() async {
+        rec.zoomOptions = [0.5, 1, 2, 3]
+        inbox.scripts = [SentScript(id: 1, title: "清华申请 口播", text: sampleScript)]
         rec.inputName = "DJI Mic 2"
         rec.isExternalMic = true
         try? await Task.sleep(for: .seconds(2))
@@ -319,6 +360,16 @@ private let speechTestFile: String? = {
 
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
+    var onPinch: ((Bool, CGFloat) -> Void)? = nil
+
+    final class Coordinator: NSObject {
+        var onPinch: ((Bool, CGFloat) -> Void)?
+        @objc func pinched(_ g: UIPinchGestureRecognizer) {
+            if g.state == .began || g.state == .changed { onPinch?(g.state == .began, g.scale) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
@@ -329,10 +380,13 @@ struct CameraPreview: UIViewRepresentable {
         let v = PreviewView()
         v.previewLayer.session = session
         v.previewLayer.videoGravity = .resizeAspectFill
+        context.coordinator.onPinch = onPinch
+        v.addGestureRecognizer(UIPinchGestureRecognizer(target: context.coordinator,
+                                                        action: #selector(Coordinator.pinched(_:))))
         return v
     }
 
-    func updateUIView(_ uiView: PreviewView, context: Context) {}
+    func updateUIView(_ uiView: PreviewView, context: Context) { context.coordinator.onPinch = onPinch }
 }
 
 /// The script, near the camera. Read text dims; the current line sits near the top.
@@ -423,6 +477,7 @@ struct PrompterText: UIViewRepresentable {
 struct ScriptEditor: View {
     @Binding var script: String
     @Binding var voiceMode: String
+    @ObservedObject var inbox: ScriptInbox
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -439,11 +494,21 @@ struct ScriptEditor: View {
                     .font(.body)
                     .padding(.horizontal)
             }
-            .navigationTitle("Script")
+            .task { await inbox.refresh() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Paste") { if let s = UIPasteboard.general.string { script = s } }
+                }
+                ToolbarItem(placement: .principal) {
+                    Menu {
+                        ForEach(inbox.scripts) { item in
+                            Button(item.title) { script = item.text; inbox.seenID = max(inbox.seenID, item.id) }
+                        }
+                        if inbox.scripts.isEmpty { Text(inbox.status.isEmpty ? "No sent scripts yet" : inbox.status) }
+                    } label: {
+                        Label("Sent scripts", systemImage: "tray.full")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
             }

@@ -4,6 +4,8 @@ import Foundation
 struct ScriptToken: Equatable {
     let key: String
     let range: NSRange
+    /// Looser form for partial matches: zh/z, ch/c, sh/s, l/n, ing/in, eng/en; plural and past endings.
+    var loose: String { Tokenizer.loose(key) }
 }
 
 enum Tokenizer {
@@ -30,6 +32,32 @@ enum Tokenizer {
         return p
     }
 
+    /// Chinese reading of a number the recognizer writes as digits ("5级" for "五级").
+    /// Up to 99: "15" -> shi wu. Longer numbers (years) digit by digit: "2026" -> er ling er liu.
+    static func numberKeys(_ digits: String) -> [String] {
+        let d = ["ling", "yi", "er", "san", "si", "wu", "liu", "qi", "ba", "jiu"]
+        guard let n = Int(digits), digits.count <= 2 else { return digits.compactMap { $0.wholeNumberValue }.map { d[$0] } }
+        if n < 10 { return [d[n]] }
+        return (n / 10 == 1 ? [] : [d[n / 10]]) + ["shi"] + (n % 10 == 0 ? [] : [d[n % 10]])
+    }
+
+    static func loose(_ key: String) -> String {
+        var k = key
+        if k == "liang" { return "er" } // 两 / 2
+        if k.count >= 5 {
+            for end in ["ing", "ed", "es", "s"] where k.hasSuffix(end) && k.count - end.count >= 3 {
+                k.removeLast(end.count)
+                return k
+            }
+        }
+        for (a, b) in [("zh", "z"), ("ch", "c"), ("sh", "s")] where k.hasPrefix(a) {
+            k = b + k.dropFirst(a.count)
+        }
+        if k.hasPrefix("l") { k = "n" + k.dropFirst() }
+        if k.hasSuffix("ng"), k.count > 3, k.dropLast(2).last == "i" || k.dropLast(2).last == "e" { k.removeLast() }
+        return k
+    }
+
     static func tokenize(_ text: String) -> [ScriptToken] {
         var out: [ScriptToken] = []
         var word = ""
@@ -38,7 +66,12 @@ enum Tokenizer {
 
         func flush() {
             if let s = wordStart, !word.isEmpty {
-                out.append(ScriptToken(key: word, range: NSRange(s..<wordEnd, in: text)))
+                let range = NSRange(s..<wordEnd, in: text)
+                if word.allSatisfy(\.isASCII), word.allSatisfy(\.isNumber) {
+                    for k in numberKeys(word) { out.append(ScriptToken(key: k, range: range)) }
+                } else {
+                    out.append(ScriptToken(key: word, range: range))
+                }
             }
             word = ""
             wordStart = nil
@@ -79,7 +112,12 @@ final class ScriptMatcher {
     static let lookAhead = 200
     static let nearDistance = 20
 
-    init(script: String) { tokens = Tokenizer.tokenize(script) }
+    private let looseKeys: [String]
+
+    init(script: String) {
+        tokens = Tokenizer.tokenize(script)
+        looseKeys = tokens.map(\.loose)
+    }
 
     func reset() { position = 0 }
 
@@ -101,14 +139,15 @@ final class ScriptMatcher {
 
     @discardableResult
     func update(transcript: String) -> Bool {
-        let tail = Tokenizer.tokenize(transcript).suffix(Self.tailLength).map(\.key)
+        let heard = Tokenizer.tokenize(transcript).suffix(Self.tailLength)
+        let tail = heard.map(\.key), tailLoose = heard.map(\.loose)
         guard tail.count >= 3, !tokens.isEmpty else { return false }
         let lo = max(0, position - Self.lookBack)
         let hi = min(tokens.count, position + Self.lookAhead)
         guard lo < hi else { return false }
-        let window = tokens[lo..<hi].map(\.key)
+        let window = tokens[lo..<hi].map(\.key), windowLoose = looseKeys[lo..<hi].map { $0 }
 
-        // Local alignment (Smith-Waterman): match +2, miss or skip -1.
+        // Local alignment (Smith-Waterman): match +2, near match +1, miss or skip -1.
         // best[j]: best alignment that ends at window[j-1] and on one of the last two heard tokens.
         let n = tail.count, m = window.count
         var prev = [Int](repeating: 0, count: m + 1)
@@ -116,7 +155,8 @@ final class ScriptMatcher {
         for i in 1...n {
             var cur = [Int](repeating: 0, count: m + 1)
             for j in 1...m {
-                let diag = prev[j - 1] + (tail[i - 1] == window[j - 1] ? 2 : -1)
+                let score = tail[i - 1] == window[j - 1] ? 2 : tailLoose[i - 1] == windowLoose[j - 1] ? 1 : -1
+                let diag = prev[j - 1] + score
                 cur[j] = max(0, diag, prev[j] - 1, cur[j - 1] - 1)
                 if i >= n - 1 { best[j] = max(best[j], cur[j]) }
             }
