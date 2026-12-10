@@ -60,6 +60,10 @@ jobs:
             demo.mp4
             shot.png
   speechtest:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [clean, stress]
     runs-on: macos-15
     defaults:
       run:
@@ -70,7 +74,7 @@ jobs:
       - name: Speak a hard bilingual script (skipped line, changed line, over 60 s), play it into the real recognizer
         run: |
           ZH=$(say -v '?' | grep -E '^Tingting ' >/dev/null && echo Tingting || say -v '?' | grep -m1 zh_CN | awk '{print $1}')
-          python3 tests/make_audio.py "$ZH" Samantha
+          python3 tests/make_audio.py "$ZH" Samantha ${{ matrix.variant }}
           afconvert -f AIFF -d BEI16@22050 hard.wav hard.aiff
           SIM=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//')
           xcodebuild build -project Prompter.xcodeproj -scheme Prompter -destination "platform=iOS Simulator,name=$SIM" \
@@ -99,7 +103,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Prompter-speechtest
+          name: Prompter-speechtest-${{ matrix.variant }}
           path: |
             speechtest.mp4
             speechtest.txt
