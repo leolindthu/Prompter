@@ -40,7 +40,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("script") private var script = sampleScript
     @AppStorage("fontSize") private var fontSize = 30.0
-    @AppStorage("voiceMode") private var voiceMode = "zh"
+    @AppStorage("voiceMode") private var voiceMode = "both"
     // Text box layout, as fractions of the screen. Saved between launches.
     @AppStorage("boxTop") private var boxTop = 0.0
     @AppStorage("boxHeight") private var boxHeight = 0.4
@@ -98,6 +98,11 @@ struct ContentView: View {
                 speechStatus = text
             }
             UIApplication.shared.isIdleTimerDisabled = true
+            // v4: mixed mode tracks best in tests (12/12 lines vs 8-10 for Chinese only). Switch once.
+            if !UserDefaults.standard.bool(forKey: "v4VoiceDefault") {
+                UserDefaults.standard.set(true, forKey: "v4VoiceDefault")
+                voiceMode = "both"
+            }
             if !demo { await inbox.refresh() }
             if let file = speechTestFile { await runSpeechTest(file) } else if demo { await runDemo() } else { await rec.start() }
         }
@@ -488,9 +493,9 @@ struct ScriptEditor: View {
         NavigationStack {
             VStack(spacing: 8) {
                 Picker("Voice", selection: $voiceMode) {
-                    Text("中文 + English words").tag("zh")
+                    Text("中英混合 (best)").tag("both")
+                    Text("中文").tag("zh")
                     Text("English").tag("en")
-                    Text("Both").tag("both")
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
