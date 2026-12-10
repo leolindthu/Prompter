@@ -1,0 +1,20 @@
+"""Score a speech test log: for each spoken line, did the prompter reach the end of
+its script line within 3 s after the line was spoken?"""
+import json, re, sys
+log = open(sys.argv[1]).read()
+script = open("tests/hard_script.txt").read()
+spoken = json.load(open("tests/hard_spoken.json"))
+ends = json.load(open("hard_timing.json"))
+# Token count at the end of each script line, from the app log ("lineEnd k n").
+line_end = {int(k): int(n) for k, n in re.findall(r"lineEnd (\d+) (\d+)", log)}
+track = [(float(t), int(p)) for t, p in re.findall(r"t=([\d.]+) pos=(\d+)", log)]
+ok = 0
+for (lang, text, target), end in zip(spoken, ends):
+    need = line_end[target] - 1  # allow the last token to be missing
+    hit = next((t for t, p in track if p >= need), None)
+    good = hit is not None and hit <= end + 3.0
+    ok += good
+    lag = "never" if hit is None else f"{hit - end:+.1f}s"
+    print(f"{'OK ' if good else 'MISS'} line {target:2d} ({lang}) reached {lag}")
+final = track[-1][1] if track else 0
+print(f"SCORE {ok}/{len(spoken)} lines on time; final position {final}/{line_end[max(line_end)]}")

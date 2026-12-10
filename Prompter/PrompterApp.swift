@@ -195,10 +195,28 @@ struct ContentView: View {
     @MainActor private func runSpeechTest(_ name: String) async {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         var log = ""
+        // Optional "-script <file>": a test script in Documents. Log the token count at each line end.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-script"), i + 1 < args.count,
+           let text = try? String(contentsOf: docs.appendingPathComponent(args[i + 1]), encoding: .utf8) {
+            script = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            prompter.load(script)
+        }
+        var count = 0
+        for (k, line) in script.components(separatedBy: "\n").enumerated() {
+            count += Tokenizer.tokenize(line).count
+            log += "lineEnd \(k + 1) \(count)\n"
+        }
+        var t0 = Date()
+        var lastPos = -1
         rec.speech.onTranscript = { t in
             prompter.hear(t)
             heard = String(t.suffix(24))
             log += "heard: \(t) -> position \(prompter.position)\n"
+            if prompter.position != lastPos {
+                lastPos = prompter.position
+                log += String(format: "t=%.2f pos=%d\n", Date().timeIntervalSince(t0), lastPos)
+            }
         }
         rec.speech.onStatus = { st in
             speechStatus = st
@@ -209,6 +227,7 @@ struct ContentView: View {
         rec.isExternalMic = true
         prompter.reset()
         rec.isRecording = true
+        rec.speech.contextualStrings = englishWords(in: script)
         rec.speech.start(mode: voiceMode)
         do {
             let asset = AVURLAsset(url: docs.appendingPathComponent(name))
@@ -222,11 +241,16 @@ struct ContentView: View {
             ])
             reader.add(out)
             reader.startReading()
+            t0 = Date() // times in the log count from the start of the audio
+            var played = 0.0
             while let sb = out.copyNextSampleBuffer() {
                 rec.speech.append(sb)
                 rec.level = Float.random(in: 0.4...0.9)
                 let d = CMSampleBufferGetDuration(sb).seconds
-                try? await Task.sleep(for: .seconds(d.isFinite && d > 0 ? d : 0.02))
+                played += d.isFinite && d > 0 ? d : 0.02
+                // Real-time pace against the clock, so log times match the audio file.
+                let wait = played - Date().timeIntervalSince(t0)
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             }
         } catch {
             log += "audio error: \(error.localizedDescription)\n"
