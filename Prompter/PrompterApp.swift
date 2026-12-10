@@ -547,7 +547,15 @@ struct ScriptEditor: View {
     /// Every script sent to the inbox, newest first. Tap to load, swipe to delete.
     private var inboxList: some View {
         List {
-            if inbox.scripts.isEmpty {
+            if inbox.needsKey {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(inbox.status).foregroundStyle(.secondary)
+                    Button { Task { await inbox.pasteKey() } } label: {
+                        Label("Paste inbox key", systemImage: "key.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if inbox.scripts.isEmpty {
                 Text(inbox.status.isEmpty ? "No scripts yet. Ask Claude to send one to Prompter." : inbox.status)
                     .foregroundStyle(.secondary)
             }

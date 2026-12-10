@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// A script that an agent sent to the Prompter inbox (Supabase function "prompter-scripts").
 struct SentScript: Codable, Identifiable, Equatable {
@@ -17,13 +18,24 @@ struct SentScript: Codable, Identifiable, Equatable {
     }
 }
 
-/// Reads the inbox. The key is added to Info.plist ("PrompterKey") after the build, not kept in git.
+/// Reads the inbox. The key is pasted once in the app (Inbox tab) and kept on the phone.
+/// It is never in git or in the public IPA.
 final class ScriptInbox: ObservableObject {
     static let endpoint = URL(string: "https://wfbqdibrmbjbmjpofqxj.supabase.co/functions/v1/prompter-scripts")!
     @Published var scripts: [SentScript] = []
     @Published var status = ""
 
-    private var key: String { Bundle.main.object(forInfoDictionaryKey: "PrompterKey") as? String ?? "" }
+    var key: String { UserDefaults.standard.string(forKey: "inboxKey") ?? "" }
+    var needsKey: Bool { key.isEmpty || status == "Wrong inbox key" }
+
+    /// Saves a key from the clipboard and loads the inbox.
+    @MainActor func pasteKey() async {
+        let k = (UIPasteboard.general.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard k.count >= 16, k.count <= 128, !k.contains(" ") else { status = "Copy the inbox key first"; return }
+        UserDefaults.standard.set(k, forKey: "inboxKey")
+        status = ""
+        await refresh()
+    }
 
     /// Highest script id the user already loaded or dismissed.
     var seenID: Int {
@@ -47,13 +59,14 @@ final class ScriptInbox: ObservableObject {
     }
 
     @MainActor func refresh() async {
-        guard !key.isEmpty else { status = "Inbox key missing in this build"; return }
+        guard !key.isEmpty else { status = "Paste the inbox key once to receive scripts"; return }
         var req = URLRequest(url: Self.endpoint, timeoutInterval: 15)
         req.setValue(key, forHTTPHeaderField: "x-prompter-key")
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                status = "Inbox error \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else {
+                status = code == 401 ? "Wrong inbox key" : "Inbox error \(code)"
                 return
             }
             scripts = try Self.decode(data)
