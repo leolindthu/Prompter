@@ -10,6 +10,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Use the newest Xcode (iOS 26 SDK for Cinematic capture)
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version; xcrun swift --version
       - run: brew install xcodegen && xcodegen generate
       - name: Unit tests (simulator)
         run: |
@@ -35,6 +41,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Use the newest Xcode (iOS 26 SDK for Cinematic capture)
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version; xcrun swift --version
       - run: brew install xcodegen && xcodegen generate
       - name: Record simulator demo
         run: |
@@ -72,6 +84,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Use the newest Xcode (iOS 26 SDK for Cinematic capture)
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version; xcrun swift --version
       - run: brew install xcodegen && xcodegen generate
       - name: Speak a hard bilingual script (skipped line, changed line, over 60 s), play it into the real recognizer
         run: |

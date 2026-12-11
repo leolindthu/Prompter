@@ -178,7 +178,21 @@ struct ContentView: View {
                 .frame(height: 6)
             }
             .font(.footnote)
+            if rec.cinematicActive {
+                HStack(spacing: 10) {
+                    Text(String(format: "f/%.1f", rec.aperture)).font(.caption.monospacedDigit().bold())
+                    Slider(value: Binding(get: { rec.aperture }, set: { rec.setAperture($0) }), in: rec.apertureRange)
+                }
+            }
             HStack(spacing: 8) {
+                Button { rec.cinematic.toggle() } label: {
+                    Text("电影")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(rec.cinematicActive ? .black : .white)
+                        .padding(.horizontal, 10).frame(height: 34)
+                        .background(rec.cinematicActive ? Color.yellow : Color.black.opacity(0.5), in: Capsule())
+                }
+                .disabled(rec.isRecording)
                 ForEach(rec.zoomOptions, id: \.self) { z in
                     let on = abs(rec.zoom - z) < 0.05
                     Button { rec.setZoom(z) } label: {

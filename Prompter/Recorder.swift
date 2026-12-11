@@ -17,6 +17,18 @@ final class Recorder: NSObject, ObservableObject,
     @Published var front = true
     @Published var zoom: Double = 1          // as the Camera app shows it: 0.5, 1, 2, 3 ...
     @Published var zoomOptions: [Double] = [1]
+    /// Cinematic mode (iOS 26+): background blur that follows the subject, on the
+    /// TrueDepth front camera and the Dual Wide back camera, 1080p 30 fps.
+    @Published var cinematic = UserDefaults.standard.bool(forKey: "cinematic") {
+        didSet {
+            UserDefaults.standard.set(cinematic, forKey: "cinematic")
+            let want = cinematic
+            queue.async { self.wantCinematic = want; self.useCamera(front: self.currentFront) }
+        }
+    }
+    @Published var cinematicActive = false
+    @Published var aperture: Double = 4          // f-number; smaller = more blur
+    @Published var apertureRange: ClosedRange<Double> = 2...16
     @Published var stabilize = UserDefaults.standard.object(forKey: "stabilize") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(stabilize, forKey: "stabilize")
@@ -44,6 +56,8 @@ final class Recorder: NSObject, ObservableObject,
     private var videoInput: AVCaptureDeviceInput?
     private var zoomBase: CGFloat = 1   // device zoom factor that the Camera app calls 1x
     private var pinchStart: CGFloat = 1
+    private var currentFront = true                                        // on `queue`
+    private lazy var wantCinematic = UserDefaults.standard.bool(forKey: "cinematic") // on `queue`
 
     // MARK: Setup
 
@@ -129,9 +143,31 @@ final class Recorder: NSObject, ObservableObject,
         queue.async { self.useCamera(front: toFront) }
     }
 
+    /// A camera and 1080p format that support Cinematic capture, or nil (older iOS or iPhone).
+    private func cinematicCamera(front: Bool) -> (AVCaptureDevice, AVCaptureDevice.Format)? {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let types: [AVCaptureDevice.DeviceType] = front ? [.builtInTrueDepthCamera] : [.builtInDualWideCamera]
+            for dev in AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video,
+                                                        position: front ? .front : .back).devices {
+                let formats = dev.formats.filter { f in
+                    let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                    return f.isCinematicVideoCaptureSupported && d.width == 1920 && d.height == 1080
+                }
+                let videoRange = formats.first {
+                    CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                }
+                if let f = videoRange ?? formats.first { return (dev, f) }
+            }
+        }
+        #endif
+        return nil
+    }
+
     /// Runs on `queue`.
     private func useCamera(front toFront: Bool) {
-        guard let dev = camera(front: toFront), let input = try? AVCaptureDeviceInput(device: dev) else {
+        let cine = wantCinematic ? cinematicCamera(front: toFront) : nil
+        guard let dev = cine?.0 ?? camera(front: toFront), let input = try? AVCaptureDeviceInput(device: dev) else {
             DispatchQueue.main.async { self.message = "This camera is not available." }
             return
         }
@@ -143,8 +179,33 @@ final class Recorder: NSObject, ObservableObject,
         } else if let old = videoInput {
             session.addInput(old)
         }
+        var cineOn = false
+        var apertureNow = 4.0, range: ClosedRange<Double> = 2...16
+        if let format = cine?.1, (try? dev.lockForConfiguration()) != nil {
+            dev.activeFormat = format
+            dev.unlockForConfiguration()
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), input.isCinematicVideoCaptureSupported {
+                input.isCinematicVideoCaptureEnabled = true
+                cineOn = true
+                let lo = Double(format.minSimulatedAperture), hi = Double(format.maxSimulatedAperture)
+                if lo > 0, hi > lo { range = lo...hi }
+                apertureNow = Double(input.simulatedAperture)
+            }
+            #endif
+        } else if session.canSetSessionPreset(.hd1920x1080) {
+            session.sessionPreset = .hd1920x1080
+        }
         configureVideoConnection()
         session.commitConfiguration()
+        currentFront = toFront
+        let wanted = wantCinematic
+        DispatchQueue.main.async {
+            self.cinematicActive = cineOn
+            self.aperture = apertureNow
+            self.apertureRange = range
+            if wanted && !cineOn { self.message = "Cinematic needs iOS 26 and iPhone 13 or newer." }
+        }
 
         // Zoom steps as the Camera app shows them.
         let lenses = dev.constituentDevices.map(\.deviceType)
@@ -158,7 +219,8 @@ final class Recorder: NSObject, ObservableObject,
             options.append(4)
         }
         let maxZoom = min(dev.maxAvailableVideoZoomFactor, dev.activeFormat.videoMaxZoomFactor)
-        options = options.filter { CGFloat($0) * base <= maxZoom }
+        options = options.filter { CGFloat($0) * base <= maxZoom && CGFloat($0) * base >= dev.minAvailableVideoZoomFactor }
+        if options.isEmpty { options = [1] }
         if (try? dev.lockForConfiguration()) != nil {
             dev.videoZoomFactor = max(dev.minAvailableVideoZoomFactor, min(base, maxZoom))
             dev.unlockForConfiguration()
@@ -189,6 +251,18 @@ final class Recorder: NSObject, ObservableObject,
         for mode in [AVCaptureVideoStabilizationMode.cinematicExtended, .cinematic, .standard]
         where format.isVideoStabilizationModeSupported(mode) { return mode }
         return .auto
+    }
+
+    /// Background blur strength in Cinematic mode (f-number: smaller = more blur).
+    func setAperture(_ value: Double) {
+        aperture = value
+        queue.async {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), let input = self.videoInput, input.isCinematicVideoCaptureEnabled {
+                input.simulatedAperture = Float(value)
+            }
+            #endif
+        }
     }
 
     /// Tap a zoom step: a smooth move to it.
