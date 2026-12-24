@@ -1,7 +1,7 @@
 name: Prompter
 on:
   push:
-    paths-ignore: [bench/**, tests/blur_score.py, .github/workflows/blur.yml, '**.md']
+    paths-ignore: [bench/**, tests/blur_score.py, .github/workflows/blur.yml, '**.md', .github/workflows/probe.yml]
   workflow_dispatch:
 concurrency:
   group: ${{ github.ref }}
