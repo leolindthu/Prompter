@@ -11,6 +11,8 @@ final class PortraitBlur {
     /// 0 = a little, 1 = strong.
     var strength = 0.6
     private(set) var averageMilliseconds = 0.0
+    /// Off in the test tool, where the Mac is slower than a phone.
+    var mayUseLighterSearch = true
 
     private let request: VNGeneratePersonSegmentationRequest = {
         let r = VNGeneratePersonSegmentationRequest()
@@ -51,7 +53,7 @@ final class PortraitBlur {
         let ms = (CACurrentMediaTime() - t) * 1000
         averageMilliseconds = averageMilliseconds == 0 ? ms : averageMilliseconds * 0.95 + ms * 0.05
         // A hot or older phone: use the lighter search before frames get lost.
-        if averageMilliseconds > 27, request.qualityLevel == .balanced {
+        if mayUseLighterSearch, averageMilliseconds > 27, request.qualityLevel == .balanced {
             request.qualityLevel = .fast
             averageMilliseconds = 0
             Log.add("blur: lighter person search")

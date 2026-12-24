@@ -1,6 +1,7 @@
 name: Prompter
 on:
   push:
+    paths-ignore: [bench/**, tests/blur_score.py, .github/workflows/blur.yml, '**.md']
   workflow_dispatch:
 concurrency:
   group: ${{ github.ref }}
@@ -52,28 +53,4 @@ jobs:
         if: always()
         with:
           name: Prompter-simulator
-          path: out
-
-  blur:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Blur a stock clip with the app's blur code
-        run: |
-          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"
-          python3 -m venv v && v/bin/pip install -q opencv-python-headless numpy &
-          swiftc -O -swift-version 5 bench/blur/main.swift Prompter/PortraitBlur.swift -o blurtool
-          wait
-          code=0
-          for id in 41272 41291; do
-            mkdir -p out/$id
-            curl -fsSL --retry 4 -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4
-            ./blurtool $id.mp4 out/$id 0.6 150
-            v/bin/python tests/blur_score.py $id.mp4 out/$id/blurred.mov out/$id/mask.raw out/$id/sheet.jpg || code=1
-          done
-          exit $code
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Prompter-blur
           path: out
