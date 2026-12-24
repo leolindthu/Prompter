@@ -1,6 +1,6 @@
 #!/bin/bash
 # Gets the two big parts that are not in git: the speech library (Vendor/) and the speech model (speech/).
-# Run once before xcodegen. Needs Python 3 for the model step.
+# Run once before xcodegen. Needs Python 3.10 to 3.13 for the model step.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

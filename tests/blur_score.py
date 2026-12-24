@@ -1,5 +1,5 @@
 """Score the blur: python3 blur_score.py original.mp4 blurred.mov mask.raw out.jpg
-Background: how much fine detail is gone where there was detail. Person: how much is kept.
+Background: how much fine detail is gone. Person: how much is kept.
 Edge: how steady the cut-out is from frame to frame, apart from real movement."""
 import sys
 import cv2, numpy as np
@@ -23,8 +23,7 @@ for i in range(n):
     far, inside = cv2.dilate(m, k) < 20, cv2.erode(m, k) > 235
     for area, keep in ((far, bg), (inside, person)):
         if area.mean() > 0.02:
-            detail = area & (da > np.percentile(da[area], 90))
-            keep.append(db[detail].sum() / da[detail].sum())
+            keep.append(db[area].sum() / da[area].sum())
     # change of the mask where the picture itself did not change
     if last is not None:
         still = cv2.GaussianBlur(cv2.absdiff(ga, last[0]), (0, 0), 6) < 2

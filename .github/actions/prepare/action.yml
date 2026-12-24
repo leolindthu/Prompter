@@ -9,6 +9,9 @@ runs:
           Vendor
           speech
         key: speech-${{ hashFiles('scripts/fetch.sh') }}
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
     - shell: bash
       run: |
         X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version

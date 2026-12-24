@@ -64,8 +64,18 @@ final class PortraitBlur {
     /// Person sharp, background as through a wide lens.
     static func compose(_ image: CIImage, mask: CIImage, strength: Double) -> CIImage {
         let size = image.extent
-        let person = mask.transformed(by: CGAffineTransform(scaleX: size.width / mask.extent.width,
-                                                            y: size.height / mask.extent.height))
+        // The mask has 512 points on its long side. This brings it to full size along the edges
+        // of the picture, so single hairs stay and the outline has no steps.
+        let fine = CIFilter.edgePreserveUpsample()
+        fine.inputImage = image
+        fine.smallImage = mask
+        fine.spatialSigma = 3
+        fine.lumaSigma = 0.15
+        let clear = CIFilter.colorMatrix() // 0.1 ... 0.9 becomes 0 ... 1: no grey veil on either side
+        clear.inputImage = fine.outputImage
+        clear.rVector = CIVector(x: 1.25, y: 0, z: 0, w: 0)
+        clear.biasVector = CIVector(x: -0.125, y: 0, z: 0, w: 0)
+        let person = (clear.outputImage ?? mask).applyingFilter("CIColorClamp").cropped(to: size)
         // Work small: the background has no fine detail afterwards.
         let k = 0.25
         let down = CGAffineTransform(scaleX: k, y: k)
@@ -75,7 +85,7 @@ final class PortraitBlur {
         // hair colour leak into the background and make a halo.
         let grow = CIFilter.morphologyMaximum()
         grow.inputImage = person.transformed(by: down).clampedToExtent()
-        grow.radius = 3
+        grow.radius = 5
         let cut = CIFilter.blendWithRedMask()
         cut.inputImage = CIImage(color: .clear).cropped(to: smallExtent)
         cut.backgroundImage = small
