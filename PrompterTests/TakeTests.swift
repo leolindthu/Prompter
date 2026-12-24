@@ -27,9 +27,9 @@ final class TakeTests: XCTestCase {
         return sb!
     }
 
-    private func sound(_ t: Double, seconds: Double, loud: Bool) -> CMSampleBuffer {
-        let f = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 1, interleaved: true)!
-        let n = AVAudioFrameCount(seconds * 48_000)
+    private func sound(_ t: Double, seconds: Double, loud: Bool, rate: Double = 48_000) -> CMSampleBuffer {
+        let f = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: true)!
+        let n = AVAudioFrameCount(seconds * rate)
         let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: n)!
         b.frameLength = n
         for i in 0..<Int(n) { b.int16ChannelData![0][i] = loud ? (i / 24 % 2 == 0 ? 12_000 : -12_000) : 0 }
@@ -84,6 +84,23 @@ final class TakeTests: XCTestCase {
         XCTAssertEqual(flash, 3, accuracy: 0.05)
         XCTAssertEqual(flash, beep, accuracy: 0.05)
         XCTAssertEqual(w.lostFrames, 0)
+    }
+
+    /// The wireless mic drops out and the iPhone's own mic takes over with another sample rate.
+    func testMicChangesInTheMiddle() async throws {
+        let url = newURL()
+        let w = try TakeWriter(url: url, video: video, audio: TakeWriter.plainAudio, start: CMTime(seconds: 10, preferredTimescale: 600))
+        for i in 0..<180 {
+            let t = 10 + Double(i) / 30
+            w.add(video: frame(t, bright: true))
+            w.add(audio: sound(t, seconds: 1.0 / 30, loud: true, rate: i < 90 ? 24_000 : 48_000))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNil(w.problem)
+        let saved = await withCheckedContinuation { c in w.finish { url, _ in c.resume(returning: url) } }
+        let asset = AVURLAsset(url: try XCTUnwrap(saved))
+        let sound = try await asset.loadTracks(withMediaType: .audio)[0].load(.timeRange).duration.seconds
+        XCTAssertEqual(sound, 6, accuracy: 0.2)
     }
 
     private func firstTime(_ asset: AVAsset, _ type: AVMediaType, _ settings: [String: Any],

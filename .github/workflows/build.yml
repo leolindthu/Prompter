@@ -30,7 +30,7 @@ jobs:
           path: Prompter-unsigned.ipa
 
   simulator:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prepare

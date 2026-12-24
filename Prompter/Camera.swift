@@ -444,6 +444,7 @@ final class Camera: NSObject, ObservableObject {
         let start = now
         let url = Self.takesFolder.appendingPathComponent("take-\(Int(Date().timeIntervalSince1970)).mov")
         queue.async {
+            self.finishTake() // the take before, when record was pressed again at once
             var video = TakeWriter.plainVideo
             if self.videoOut.connection(with: .video) != nil,
                let best = self.videoOut.recommendedVideoSettingsForAssetWriter(writingTo: .mov) { video = best }
@@ -454,7 +455,6 @@ final class Camera: NSObject, ObservableObject {
             if self.audioOut.connection(with: .audio) != nil,
                let best = self.audioOut.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any] { audio = best }
             do {
-                self.stopAt = nil
                 self.writer = try TakeWriter(url: url, video: video, audio: audio, start: start)
             } catch {
                 self.speech.stop()
@@ -602,6 +602,7 @@ final class Camera: NSObject, ObservableObject {
     }
 
     @objc private func interruptionEnded() {
+        try? AVAudioSession.sharedInstance().setActive(true) // a call switched it off
         queue.async { if !self.session.isRunning { self.session.startRunning() } }
     }
 

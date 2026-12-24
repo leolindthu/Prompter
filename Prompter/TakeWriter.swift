@@ -58,17 +58,18 @@ final class TakeWriter {
 
     /// `done` gets the file, or nil with the reason.
     func finish(_ done: @escaping (URL?, String?) -> Void) {
-        guard started, writer.status == .writing else {
-            let reason = writer.error?.localizedDescription ?? "No picture arrived."
-            if writer.status == .writing { writer.cancelWriting() }
-            done(nil, reason)
+        guard started else {
+            writer.cancelWriting()
+            done(nil, "No picture arrived.")
             return
         }
+        // A writer that broke in the middle leaves a file that plays up to that point.
+        guard writer.status == .writing else { done(url, nil); return }
         flushSound()
         video.markAsFinished()
         audio.markAsFinished()
         writer.finishWriting { [writer, url] in
-            writer.status == .completed ? done(url, nil) : done(nil, writer.error?.localizedDescription ?? "unknown")
+            done(url, writer.error?.localizedDescription)
         }
     }
 
