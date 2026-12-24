@@ -66,6 +66,7 @@ final class Camera: NSObject, ObservableObject {
 
     private var levelTimer: Timer?
     private var noticeNumber = 0
+    private var modelPercent = 0
 
     private struct Settings {
         var blurOn = UserDefaults.standard.bool(forKey: "blurOn")
@@ -77,7 +78,7 @@ final class Camera: NSObject, ObservableObject {
     // MARK: Start
 
     func start() async {
-        speech.load()
+        Task { await getSpeechModel() }
         await MainActor.run { saveForgottenTakes() }
         let camera = await AVCaptureDevice.requestAccess(for: .video)
         let mic = await AVCaptureDevice.requestAccess(for: .audio)
@@ -102,6 +103,27 @@ final class Camera: NSObject, ObservableObject {
             self.buildSession()
             self.session.startRunning()
         }
+    }
+
+    /// First start only: gets the speech model. The camera works meanwhile. Goes on by itself when the internet comes back.
+    @MainActor private func getSpeechModel() async {
+        let isFirst = SpeechModel.folder == nil
+        while SpeechModel.folder == nil {
+            do {
+                try await SpeechModel.fetch { part in
+                    DispatchQueue.main.async {
+                        self.modelPercent = Int(part * 100)
+                        self.say("Getting voice tracking, only this once: \(self.modelPercent)%", stay: true)
+                    }
+                }
+            } catch {
+                Log.add("speech model: \(error.localizedDescription)")
+                say("Voice tracking needs the internet once (\(modelPercent)% is here).", stay: true)
+                try? await Task.sleep(for: .seconds(4))
+            }
+        }
+        speech.load()
+        if isFirst { say("Voice tracking is ready.") }
     }
 
     private func buildSession() {

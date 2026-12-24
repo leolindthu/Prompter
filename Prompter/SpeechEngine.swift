@@ -1,7 +1,7 @@
 import AVFoundation
 
 /// Writes down what the speaker says, on the iPhone itself: one model for Chinese and English
-/// (X-ASR zipformer, run by sherpa-onnx). No server, no time limit, no language to choose.
+/// (X-ASR zipformer, run by sherpa-onnx). No server listens, no time limit, no language to choose.
 final class SpeechEngine {
     /// Text of the current stretch of speech, and its number. A new number starts after a pause.
     var onText: ((String, Int) -> Void)? // main queue
@@ -21,11 +21,7 @@ final class SpeechEngine {
         queue.async {
             guard self.recognizer == nil else { return }
             let t = Date()
-            guard let dir = Bundle.main.resourceURL?.appendingPathComponent("speech"),
-                  FileManager.default.fileExists(atPath: dir.appendingPathComponent("encoder.onnx").path) else {
-                self.problem("The speech model is missing in this build.")
-                return
-            }
+            guard let dir = SpeechModel.folder else { return } // the first start still gets it
             var strings: [UnsafeMutablePointer<CChar>] = []
             func c(_ s: String) -> UnsafePointer<CChar> {
                 let p = strdup(s)!
@@ -36,9 +32,9 @@ final class SpeechEngine {
             var config = SherpaOnnxOnlineRecognizerConfig()
             config.feat_config.sample_rate = 16_000
             config.feat_config.feature_dim = 80
-            config.model_config.transducer.encoder = c(dir.appendingPathComponent("encoder.onnx").path)
+            config.model_config.transducer.encoder = c(dir.appendingPathComponent("encoder.int8.onnx").path)
             config.model_config.transducer.decoder = c(dir.appendingPathComponent("decoder.onnx").path)
-            config.model_config.transducer.joiner = c(dir.appendingPathComponent("joiner.onnx").path)
+            config.model_config.transducer.joiner = c(dir.appendingPathComponent("joiner.int8.onnx").path)
             config.model_config.tokens = c(dir.appendingPathComponent("tokens.txt").path)
             config.model_config.num_threads = 1
             config.model_config.provider = c("cpu")

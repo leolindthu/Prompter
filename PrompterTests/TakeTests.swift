@@ -113,6 +113,24 @@ final class TakeTests: XCTestCase {
         speech.queue.sync {}
     }
 
+    /// The download of the first start: small files for real, with a break in the middle and a damaged part.
+    func testSpeechModelArrives() async throws {
+        let home = newURL().deletingPathExtension()
+        let small = SpeechModel.files.filter { $0.size < 20_000_000 }
+        try await SpeechModel.fetch([small[0]], into: home) { _ in }
+        let parts = home.appendingPathComponent("parts")
+        try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: true)
+        try Data(count: small[1].size).write(to: parts.appendingPathComponent("\(small[1].name).0")) // right size, wrong content
+        do { try await SpeechModel.fetch(small, into: home) { _ in }; XCTFail("took a damaged file") } catch {}
+        var last = 0.0
+        try await SpeechModel.fetch(small, into: home) { last = $0 }
+        XCTAssertEqual(last, 1, accuracy: 0.001)
+        for f in small {
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: home.appendingPathComponent(f.name).path)[.size] as? Int, f.size)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: parts.path))
+    }
+
     private func firstTime(_ asset: AVAsset, _ type: AVMediaType, _ settings: [String: Any],
                            _ find: (CMSampleBuffer) -> Double?) async throws -> Double {
         let track = try await asset.loadTracks(withMediaType: type)[0]

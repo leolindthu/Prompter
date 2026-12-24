@@ -1,6 +1,6 @@
 #!/bin/bash
 # Gets the two big parts that are not in git: the speech library (Vendor/) and the speech model (speech/).
-# Run once before xcodegen. Needs Python 3.10 to 3.13 for the model step.
+# Run once before xcodegen.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,29 +19,14 @@ if [ ! -f Vendor/iphoneos/libsherpa-onnx.a ]; then
   rm -rf Vendor/x sherpa.tar.bz2
 fi
 
-if [ ! -f speech/encoder.onnx ]; then
-  # X-ASR zh-en, streaming, 160 ms steps, Apache-2.0. The weights are packed to 8 bit: 614 MB -> 169 MB.
-  mkdir -p model
-  BASE=https://huggingface.co/GilgameshWind/X-ASR-zh-en/resolve/689ff18c584d29910da37b6fe904db0c1489c9d1/deployment/models/chunk-160ms-model
-  for f in encoder-160ms.onnx decoder-160ms.onnx joiner-160ms.onnx tokens.txt; do
-    curl -fsSL --retry 4 -o model/$f $BASE/$f &
-  done; wait
-  shasum -a 256 -c <<'SUMS'
-821a1dfb9027915ca014080abfa658346be0e2d0bf8b2027f0b6dd29fffe0c4b  model/encoder-160ms.onnx
-3658368d274a5d5fd39a7ac20c46bed0ad9cfea1f0feddef30d5d89797c1f499  model/decoder-160ms.onnx
-03781c98165a2385024c9cecdd2b6b13310d81db23a62c7da420782c2915cf81  model/joiner-160ms.onnx
-b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c  model/tokens.txt
-SUMS
-  python3 -m venv model/venv
-  model/venv/bin/pip install -q onnxruntime==1.29.0 onnx==1.24.0
+if [ ! -f speech/encoder.int8.onnx ]; then
+  # X-ASR zh-en, streaming, 160 ms steps, 8 bit, Apache-2.0. The same files that Prompter/SpeechModel.swift gets on a phone.
+  N=sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05
+  curl -fsSL --retry 4 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$N.tar.bz2 | tar xj
   mkdir -p speech
-  model/venv/bin/python - <<'PY'
-from onnxruntime.quantization import QuantType, quantize_dynamic
-for part in ("encoder", "joiner"):
-    quantize_dynamic(f"model/{part}-160ms.onnx", f"speech/{part}.onnx", op_types_to_quantize=["MatMul"], weight_type=QuantType.QInt8)
-PY
-  cp model/decoder-160ms.onnx speech/decoder.onnx
-  cp model/tokens.txt speech/tokens.txt
-  rm -rf model
+  mv $N/encoder.int8.onnx $N/decoder.onnx $N/joiner.int8.onnx $N/tokens.txt speech/
+  rm -rf $N
+  grep -oE 'name: "[^"]+", size: [0-9_]+, sha256: "[0-9a-f]+"' Prompter/SpeechModel.swift \
+    | sed -E 's/name: "([^"]+)".*sha256: "([0-9a-f]+)"/\2  speech\/\1/' | shasum -a 256 -c
 fi
 ls -l speech Vendor/*

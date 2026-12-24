@@ -23,6 +23,7 @@ jobs:
             || { grep -E 'error:|Undefined|ld: ' build.log | sort -u | head -60; exit 1; }
           grep -E 'Prompter/.*warning:' build.log | sort -u | head -20 || true
           mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/Prompter.app Payload/
+          rm -r Payload/Prompter.app/speech # 169 MB; the app gets it on the first start (SpeechModel.swift)
           zip -qr Prompter-unsigned.ipa Payload && ls -l Prompter-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
