@@ -109,23 +109,9 @@ enum TestRun {
             var peak: Int16 = 0
             for i in 0..<Int(b.frameLength) { peak = max(peak, abs(max(-32767, b.int16ChannelData![0][i]))) }
             let level = max(0, min(1, (20 * log10(max(1, Float(peak)) / 32768) + 50) / 50))
-            if let sb = Self.sample(b, at: due) { camera.onCaptureQueue { camera.capture(audio: sb) } }
+            if let sb = TakeWriter.sample(b, at: due) { camera.onCaptureQueue { camera.capture(audio: sb) } }
             if Int(played / Double(chunk)) % 5 == 0 { await MainActor.run { camera.pretend(level: level) } }
         }
-    }
-
-    static func sample(_ b: AVAudioPCMBuffer, at time: CMTime) -> CMSampleBuffer? {
-        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(b.format.sampleRate)),
-                                        presentationTimeStamp: time, decodeTimeStamp: .invalid)
-        var sb: CMSampleBuffer?
-        CMSampleBufferCreate(allocator: nil, dataBuffer: nil, dataReady: false, makeDataReadyCallback: nil, refcon: nil,
-                             formatDescription: b.format.formatDescription, sampleCount: CMItemCount(b.frameLength),
-                             sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 0,
-                             sampleSizeArray: nil, sampleBufferOut: &sb)
-        guard let sb else { return nil }
-        CMSampleBufferSetDataBufferFromAudioBufferList(sb, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
-                                                       flags: 0, bufferList: b.audioBufferList)
-        return sb
     }
 }
 #endif

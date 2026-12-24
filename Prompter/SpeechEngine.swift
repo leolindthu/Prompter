@@ -7,9 +7,10 @@ final class SpeechEngine {
     var onText: ((String, Int) -> Void)? // main queue
     var onProblem: ((String) -> Void)?   // main queue
 
-    private let queue = DispatchQueue(label: "prompter.speech", qos: .userInitiated)
+    let queue = DispatchQueue(label: "prompter.speech", qos: .userInitiated)
     private var recognizer: OpaquePointer?
     private var stream: OpaquePointer?
+    private var streamRate: Int32 = 0
     private var listening = false
     private var segment = 0
     private var lastText = ""
@@ -47,8 +48,8 @@ final class SpeechEngine {
             config.rule2_min_trailing_silence = 0.8
             config.rule3_min_utterance_length = 20
             self.recognizer = SherpaOnnxCreateOnlineRecognizer(&config)
-            guard let r = self.recognizer else { self.problem("The speech model did not load."); return }
-            self.stream = SherpaOnnxCreateOnlineStream(r)
+            guard self.recognizer != nil else { self.problem("The speech model did not load."); return }
+            self.newStream()
             Log.add("speech model ready in \(t.secondsAgo) s")
         }
     }
@@ -56,12 +57,7 @@ final class SpeechEngine {
     func start() {
         load()
         queue.async {
-            if let r = self.recognizer {
-                if let s = self.stream { SherpaOnnxDestroyOnlineStream(s) }
-                self.stream = SherpaOnnxCreateOnlineStream(r)
-            }
-            self.segment += 1
-            self.lastText = ""
+            self.newStream()
             self.heardSeconds = 0
             self.workSeconds = 0
             self.listening = true
@@ -83,8 +79,21 @@ final class SpeechEngine {
         queue.async { self.hear(samples, rate) }
     }
 
+    private func newStream() {
+        guard let r = recognizer else { return }
+        if let s = stream { SherpaOnnxDestroyOnlineStream(s) }
+        stream = SherpaOnnxCreateOnlineStream(r)
+        streamRate = 0
+        segment += 1
+        lastText = ""
+    }
+
     private func hear(_ samples: [Float], _ rate: Int32) {
-        guard listening, let r = recognizer, let s = stream else { return }
+        guard listening else { return }
+        // Another mic took over. The library ends the app when one stream gets two sample rates.
+        if streamRate != 0, streamRate != rate { newStream() }
+        streamRate = rate
+        guard let r = recognizer, let s = stream else { return }
         let t = Date()
         SherpaOnnxOnlineStreamAcceptWaveform(s, rate, samples, Int32(samples.count))
         while SherpaOnnxIsOnlineStreamReady(r, s) != 0 { SherpaOnnxDecodeOnlineStream(r, s) }

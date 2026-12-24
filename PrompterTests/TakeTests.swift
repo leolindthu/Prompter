@@ -33,7 +33,7 @@ final class TakeTests: XCTestCase {
         let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: n)!
         b.frameLength = n
         for i in 0..<Int(n) { b.int16ChannelData![0][i] = loud ? (i / 24 % 2 == 0 ? 12_000 : -12_000) : 0 }
-        return TestRun.sample(b, at: CMTime(seconds: t, preferredTimescale: 48_000))!
+        return TakeWriter.sample(b, at: CMTime(seconds: t, preferredTimescale: 48_000))!
     }
 
     /// Ten seconds of talk, then the app dies: no stop, no finish. The file must still play.
@@ -100,7 +100,17 @@ final class TakeTests: XCTestCase {
         let saved = await withCheckedContinuation { c in w.finish { url, _ in c.resume(returning: url) } }
         let asset = AVURLAsset(url: try XCTUnwrap(saved))
         let sound = try await asset.loadTracks(withMediaType: .audio)[0].load(.timeRange).duration.seconds
-        XCTAssertEqual(sound, 6, accuracy: 0.2)
+        XCTAssertEqual(sound, 6, accuracy: 0.1)
+    }
+
+    /// The speech library ends the app when the sample rate changes inside one stream.
+    func testSpeechSurvivesAnotherMic() {
+        let speech = SpeechEngine()
+        speech.onProblem = { XCTFail($0) }
+        speech.start()
+        for rate in [24_000.0, 48_000, 16_000, 44_100] { speech.append(sound(0, seconds: 0.5, loud: true, rate: rate)) }
+        speech.stop()
+        speech.queue.sync {}
     }
 
     private func firstTime(_ asset: AVAsset, _ type: AVMediaType, _ settings: [String: Any],

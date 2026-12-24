@@ -448,6 +448,8 @@ final class Camera: NSObject, ObservableObject {
             var video = TakeWriter.plainVideo
             if self.videoOut.connection(with: .video) != nil,
                let best = self.videoOut.recommendedVideoSettingsForAssetWriter(writingTo: .mov) { video = best }
+            // The frames are 1080p and upright, whatever size the recommendation names.
+            for key in [AVVideoWidthKey, AVVideoHeightKey] { video[key] = TakeWriter.plainVideo[key] }
             var compression = video[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
             compression[AVVideoAverageBitRateKey] = max(18_000_000, compression[AVVideoAverageBitRateKey] as? Int ?? 0)
             video[AVVideoCompressionPropertiesKey] = compression
