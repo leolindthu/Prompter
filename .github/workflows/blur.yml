@@ -24,7 +24,7 @@ jobs:
             mkdir -p out/$id
             curl -fsSL --retry 4 -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4
             ./blurtool $id.mp4 out/$id 0.6 150
-            v/bin/python tests/blur_score.py $id.mp4 out/$id/blurred.mov out/$id/mask.raw out/$id/sheet.jpg || code=1
+            v/bin/python tests/blur_score.py $id.mp4 out/$id/blurred.mov out/$id/plain.mov out/$id/mask.raw out/$id/sheet.jpg || code=1
           done
           exit $code
       - uses: actions/upload-artifact@v4

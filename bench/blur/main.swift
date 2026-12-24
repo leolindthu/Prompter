@@ -1,5 +1,5 @@
 // Runs the app's blur over a video file on a Mac: blurtool in.mp4 out-folder [strength] [frames]
-// Writes blurred.mov and mask.raw (width, height, count as Int32, then one byte per pixel).
+// Writes blurred.mov, plain.mov (same frames, same encoder, no blur) and mask.raw (width, height, count as Int32, then one byte per pixel).
 import AVFoundation
 import CoreImage
 
@@ -21,20 +21,26 @@ let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
     kCVPixelBufferMetalCompatibilityKey as String: true])
 reader.add(out)
 reader.startReading()
-let url = folder.appendingPathComponent("blurred.mov")
-try? FileManager.default.removeItem(at: url)
-let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
-    AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 40_000_000]])
-writer.add(input)
-writer.startWriting()
-writer.startSession(atSourceTime: .zero)
+func movie(_ name: String) throws -> (AVAssetWriter, AVAssetWriterInput) {
+    let url = folder.appendingPathComponent(name)
+    try? FileManager.default.removeItem(at: url)
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
+        AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 40_000_000]])
+    writer.add(input)
+    writer.startWriting()
+    writer.startSession(atSourceTime: .zero)
+    return (writer, input)
+}
+let blurred = try movie("blurred.mov"), plain = try movie("plain.mov")
 var masks = Data(), w = 0, h = 0, n = 0
 while n < limit, let sb = out.copyNextSampleBuffer() {
     guard let done = blur.apply(to: sb) else { print("blur failed at frame \(n): \(blur.problem ?? "no mask")"); exit(1) }
-    while !input.isReadyForMoreMediaData { usleep(1000) }
-    input.append(done)
+    for (movie, frame) in [(blurred, done), (plain, sb)] {
+        while !movie.1.isReadyForMoreMediaData { usleep(1000) }
+        movie.1.append(frame)
+    }
     let m = blur.person!
     CVPixelBufferLockBaseAddress(m, .readOnly)
     (w, h) = (CVPixelBufferGetWidth(m), CVPixelBufferGetHeight(m))
@@ -42,8 +48,10 @@ while n < limit, let sb = out.copyNextSampleBuffer() {
     CVPixelBufferUnlockBaseAddress(m, .readOnly)
     n += 1
 }
-input.markAsFinished()
-await writer.finishWriting()
+for movie in [blurred, plain] {
+    movie.1.markAsFinished()
+    await movie.0.finishWriting()
+}
 var head = Data()
 for v in [w, h, n] { withUnsafeBytes(of: Int32(v)) { head.append(contentsOf: $0) } }
 try (head + masks).write(to: folder.appendingPathComponent("mask.raw"))
