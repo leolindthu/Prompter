@@ -3,3 +3,6 @@ Prompter/Info.plist
 build/
 Payload/
 *.ipa
+Vendor/
+speech/
+.build/

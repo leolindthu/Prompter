@@ -1,0 +1,18 @@
+name: Prepare
+description: Newest Xcode, speech library, speech model, Xcode project
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: |
+          Vendor
+          speech
+        key: speech-${{ hashFiles('scripts/fetch.sh') }}
+    - shell: bash
+      run: |
+        X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
+        brew install -q xcodegen > /dev/null &
+        scripts/fetch.sh
+        wait
+        xcodegen generate

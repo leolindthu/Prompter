@@ -1,0 +1,646 @@
+import AVFoundation
+import Photos
+import UIKit
+
+/// Camera and microphone: picture on the screen, take on the phone, sound to the speech engine.
+/// The camera can flip and zoom while it records; the take goes on in one file.
+final class Camera: NSObject, ObservableObject {
+    enum BlurKind: String { case everywhere, apple }
+
+    // MARK: What the screen shows (main queue)
+
+    @Published private(set) var isRecording = false
+    @Published private(set) var recordingSince: Date?
+    @Published private(set) var front = true
+    @Published private(set) var zoom = 1.0            // as the Camera app shows it: 0.5, 1, 2, 3 ...
+    @Published private(set) var zoomSteps: [Double] = [1]
+    @Published private(set) var mics: [AVAudioSessionPortDescription] = []
+    @Published private(set) var micName = ""
+    @Published private(set) var micIsExternal = false
+    @Published private(set) var level: Float = 0      // 0 ... 1
+    @Published private(set) var notice = ""
+    @Published private(set) var lastTake: URL?
+    /// True while `screen` shows the frames (own blur). Else the camera preview layer shows them.
+    @Published private(set) var showsProcessedFrames = false
+
+    @Published var blurOn = UserDefaults.standard.bool(forKey: "blurOn") {
+        didSet { UserDefaults.standard.set(blurOn, forKey: "blurOn"); blurChanged() }
+    }
+    @Published var blurKind = BlurKind(rawValue: UserDefaults.standard.string(forKey: "blurKind") ?? "") ?? .everywhere {
+        didSet { UserDefaults.standard.set(blurKind.rawValue, forKey: "blurKind"); blurChanged() }
+    }
+    @Published var blurStrength = UserDefaults.standard.object(forKey: "blurStrength") as? Double ?? 0.6 {
+        didSet { UserDefaults.standard.set(blurStrength, forKey: "blurStrength"); blurStrengthChanged() }
+    }
+    @Published var stabilize = UserDefaults.standard.object(forKey: "stabilize") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(stabilize, forKey: "stabilize")
+            let on = stabilize
+            queue.async { self.config.stabilize = on; self.useCamera(front: self.usingFront) }
+        }
+    }
+
+    let session = AVCaptureSession()
+    let speech = SpeechEngine()
+    /// Shows processed frames. The preview view puts it on top of the camera preview layer.
+    let screen = AVSampleBufferDisplayLayer()
+
+    // MARK: Only touched on `queue`
+
+    private let queue = DispatchQueue(label: "prompter.capture", qos: .userInteractive)
+    private let videoOut = AVCaptureVideoDataOutput()
+    private let audioOut = AVCaptureAudioDataOutput()
+    private let faceOut = AVCaptureMetadataOutput() // Apple Cinematic needs the faces and bodies it finds
+    private var config = Settings()
+    private var videoInput: AVCaptureDeviceInput?
+    private var usingFront = true
+    private var appleBlurRuns = false
+    private var zoomBase: CGFloat = 1                // device zoom that the Camera app calls 1x
+    private var zoomRange: ClosedRange<CGFloat> = 1...1
+    private var pinchStart: CGFloat = 1
+    private let blur = PortraitBlur()
+    private var blurFailed = false
+    private var writer: TakeWriter?
+    private var stopAt: CMTime?
+    private var lightWatch: NSKeyValueObservation?
+
+    private var levelTimer: Timer?
+    private var noticeNumber = 0
+
+    private struct Settings {
+        var blurOn = UserDefaults.standard.bool(forKey: "blurOn")
+        var blurKind = BlurKind(rawValue: UserDefaults.standard.string(forKey: "blurKind") ?? "") ?? .everywhere
+        var blurStrength = UserDefaults.standard.object(forKey: "blurStrength") as? Double ?? 0.6
+        var stabilize = UserDefaults.standard.object(forKey: "stabilize") as? Bool ?? true
+    }
+
+    // MARK: Start
+
+    func start() async {
+        speech.load()
+        await MainActor.run { saveForgottenTakes() }
+        let camera = await AVCaptureDevice.requestAccess(for: .video)
+        let mic = await AVCaptureDevice.requestAccess(for: .audio)
+        guard camera, mic else {
+            await MainActor.run { say("Allow Camera and Microphone in Settings > Prompter.", stay: true) }
+            return
+        }
+        await MainActor.run {
+            setUpSound()
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(routeChanged(_:)),
+                               name: AVAudioSession.routeChangeNotification, object: nil)
+            center.addObserver(self, selector: #selector(interrupted(_:)),
+                               name: AVCaptureSession.wasInterruptedNotification, object: session)
+            center.addObserver(self, selector: #selector(interruptionEnded),
+                               name: AVCaptureSession.interruptionEndedNotification, object: session)
+            center.addObserver(self, selector: #selector(sessionFailed(_:)),
+                               name: AVCaptureSession.runtimeErrorNotification, object: session)
+            levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.readLevel() }
+        }
+        queue.async {
+            self.buildSession()
+            self.session.startRunning()
+        }
+    }
+
+    private func buildSession() {
+        session.beginConfiguration()
+        session.automaticallyConfiguresApplicationAudioSession = false // keep the mic we chose
+        if let mic = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
+            session.addInput(input)
+        }
+        videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        videoOut.setSampleBufferDelegate(self, queue: queue)
+        audioOut.setSampleBufferDelegate(self, queue: queue)
+        for out in [videoOut, audioOut, faceOut] where session.canAddOutput(out) { session.addOutput(out) }
+        session.commitConfiguration()
+        useCamera(front: true)
+    }
+
+    // MARK: Camera
+
+    /// Flip between front and back. Works while recording.
+    func flip() {
+        let toFront = !front
+        queue.async { self.useCamera(front: toFront) }
+    }
+
+    /// Back: the multi-lens camera, so 0.5x and the tele lens work like the Camera app.
+    private func plainCamera(front: Bool) -> AVCaptureDevice? {
+        if front { return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) }
+        return AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera],
+            mediaType: .video, position: .back).devices.first
+    }
+
+    /// A camera and its 1080p format that can do Apple Cinematic, or nil on older phones and iOS.
+    private func cinematicCamera(front: Bool) -> (AVCaptureDevice, AVCaptureDevice.Format)? {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let types: [AVCaptureDevice.DeviceType] = front ? [.builtInTrueDepthCamera]
+                : [.builtInDualWideCamera, .builtInTripleCamera]
+            for dev in AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video,
+                                                        position: front ? .front : .back).devices {
+                let formats = dev.formats.filter {
+                    let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                    return $0.isCinematicVideoCaptureSupported && d.width == 1920 && d.height == 1080
+                }
+                let plain = formats.first {
+                    CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                }
+                if let f = plain ?? formats.first { return (dev, f) }
+            }
+        }
+        #endif
+        return nil
+    }
+
+    /// Puts a camera into the session with all settings. Runs on `queue`.
+    private func useCamera(front toFront: Bool) {
+        let wantsApple = config.blurOn && config.blurKind == .apple
+        let cinematic = wantsApple ? cinematicCamera(front: toFront) : nil
+        guard let dev = cinematic?.0 ?? plainCamera(front: toFront), let input = try? AVCaptureDeviceInput(device: dev) else {
+            tell("This camera is not available.")
+            return
+        }
+        lightWatch = nil
+        session.beginConfiguration()
+        faceOut.metadataObjectTypes = []
+        if let old = videoInput { session.removeInput(old) }
+        guard session.canAddInput(input) else {
+            if let old = videoInput { session.addInput(old) }
+            session.commitConfiguration()
+            tell("This camera is not available.")
+            return
+        }
+        session.addInput(input)
+        videoInput = input
+        appleBlurRuns = false
+        if let format = cinematic?.1 {
+            appleBlurRuns = turnOnCinematic(dev, format, input)
+        }
+        if !appleBlurRuns, session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
+        setUpConnection()
+        session.commitConfiguration()
+        usingFront = toFront
+        setUpZoom(dev, front: toFront)
+        if appleBlurRuns { watchLight(dev) }
+        // Own blur when chosen, and also when Apple's does not run: the button must never do nothing.
+        let own = config.blurOn && !appleBlurRuns
+        blur.strength = config.blurStrength
+        videoOut.alwaysDiscardsLateVideoFrames = own
+        if wantsApple && !appleBlurRuns { tell("Apple Cinematic does not run on this camera. Standard blur is on.") }
+        let d = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
+        Log.add("camera \(dev.deviceType.rawValue) \(toFront ? "front" : "back") \(d.width)x\(d.height), blur \(own ? "own" : appleBlurRuns ? "apple" : "off"), stabilization \(videoOut.connection(with: .video)?.activeVideoStabilizationMode.rawValue ?? -9)")
+        DispatchQueue.main.async {
+            self.front = toFront
+            if !own { self.showsProcessedFrames = false; self.screen.sampleBufferRenderer.flush(removingDisplayedImage: true) }
+        }
+    }
+
+    /// Apple Cinematic, inside a session change. Every step here can throw an Objective-C exception.
+    private func turnOnCinematic(_ dev: AVCaptureDevice, _ format: AVCaptureDevice.Format, _ input: AVCaptureDeviceInput) -> Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let problem = PRTry {
+                guard (try? dev.lockForConfiguration()) != nil else { return }
+                dev.activeFormat = format
+                dev.unlockForConfiguration()
+                guard input.isCinematicVideoCaptureSupported else { return }
+                input.isCinematicVideoCaptureEnabled = true
+                self.faceOut.metadataObjectTypes = self.faceOut.requiredMetadataObjectTypesForCinematicVideoCapture
+            }
+            if let problem { Log.add("cinematic: \(problem)"); return false }
+            setAperture(input)
+            return input.isCinematicVideoCaptureEnabled
+        }
+        #endif
+        return false
+    }
+
+    /// Never while recording: Apple throws then.
+    private func setAperture(_ input: AVCaptureDeviceInput) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), input.isCinematicVideoCaptureEnabled, writer == nil {
+            let f = input.device.activeFormat
+            let lo = f.minSimulatedAperture, hi = f.maxSimulatedAperture
+            guard lo > 0, hi > lo else { return }
+            let value = min(hi, max(lo, hi * powf(lo / hi, Float(config.blurStrength))))
+            if let p = PRTry({ input.simulatedAperture = value }) { Log.add("aperture: \(p)") }
+        }
+        #endif
+    }
+
+    private func watchLight(_ dev: AVCaptureDevice) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            lightWatch = dev.observe(\.cinematicVideoCaptureSceneMonitoringStatuses, options: [.initial, .new]) { [weak self] dev, _ in
+                if dev.cinematicVideoCaptureSceneMonitoringStatuses.contains(.notEnoughLight) {
+                    Log.add("cinematic: not enough light")
+                    self?.tell("Too dark for Apple Cinematic. Add light or use standard blur.")
+                }
+            }
+        }
+        #endif
+    }
+
+    private func setUpConnection() {
+        guard let c = videoOut.connection(with: .video) else { return }
+        if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 } // portrait
+        if c.isVideoMirroringSupported {
+            c.automaticallyAdjustsVideoMirroring = false
+            c.isVideoMirrored = videoInput?.device.position == .front // the take looks like the preview
+        }
+        if c.isVideoStabilizationSupported, let format = videoInput?.device.activeFormat {
+            let modes: [AVCaptureVideoStabilizationMode] = [.cinematicExtended, .cinematic, .standard]
+            // With blur the picture must keep up with the face on the screen: use the quick mode.
+            let wanted = config.blurOn ? [.standard] : modes
+            c.preferredVideoStabilizationMode = config.stabilize
+                ? wanted.first { format.isVideoStabilizationModeSupported($0) } ?? .auto : .off
+        }
+    }
+
+    private func setUpZoom(_ dev: AVCaptureDevice, front: Bool) {
+        let lenses = dev.constituentDevices.map(\.deviceType)
+        let switches = dev.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+        let wide = lenses.contains(.builtInUltraWideCamera)
+        zoomBase = wide ? (switches.first ?? 2) : 1
+        var lo = dev.minAvailableVideoZoomFactor
+        var hi = min(dev.maxAvailableVideoZoomFactor, zoomBase * 10)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), appleBlurRuns {
+            lo = max(lo, dev.activeFormat.videoMinZoomFactorForCinematicVideo)
+            hi = min(hi, dev.activeFormat.videoMaxZoomFactorForCinematicVideo)
+        }
+        #endif
+        zoomRange = lo...max(lo, hi)
+        var steps: [Double] = wide ? [0.5, 1, 2] : [1, 2]
+        if lenses.contains(.builtInTelephotoCamera), let tele = switches.last { steps.append(Double(tele / zoomBase)) }
+        steps = steps.filter { zoomRange.contains(CGFloat($0) * zoomBase) }
+        let first = min(max(zoomBase, lo), max(lo, hi))
+        setDeviceZoom(dev, first, smooth: false)
+        let shown = Double(first / zoomBase)
+        DispatchQueue.main.async {
+            self.zoomSteps = steps.isEmpty ? [shown] : steps
+            self.zoom = shown
+        }
+    }
+
+    private func setDeviceZoom(_ dev: AVCaptureDevice, _ factor: CGFloat, smooth: Bool) {
+        let f = min(max(factor, zoomRange.lowerBound), zoomRange.upperBound)
+        guard (try? dev.lockForConfiguration()) != nil else { return }
+        let problem = PRTry { smooth ? dev.ramp(toVideoZoomFactor: f, withRate: 8) : (dev.videoZoomFactor = f) }
+        dev.unlockForConfiguration()
+        if let problem { Log.add("zoom: \(problem)") }
+    }
+
+    func setZoom(_ value: Double) {
+        zoom = value
+        queue.async {
+            guard let dev = self.videoInput?.device else { return }
+            self.setDeviceZoom(dev, CGFloat(value) * self.zoomBase, smooth: true)
+        }
+    }
+
+    /// Pinch on the picture. `scale` counts from the start of the pinch.
+    func pinch(began: Bool, scale: CGFloat) {
+        queue.async {
+            guard let dev = self.videoInput?.device else { return }
+            if began { self.pinchStart = dev.videoZoomFactor }
+            self.setDeviceZoom(dev, self.pinchStart * scale, smooth: false)
+            let shown = Double(dev.videoZoomFactor / self.zoomBase)
+            DispatchQueue.main.async { self.zoom = shown }
+        }
+    }
+
+    /// Tap on the picture: focus and light on that point. `point` is in camera coordinates, 0 ... 1.
+    func focus(at point: CGPoint) {
+        queue.async {
+            guard let dev = self.videoInput?.device, (try? dev.lockForConfiguration()) != nil else { return }
+            let problem = PRTry {
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *), self.appleBlurRuns {
+                    dev.setCinematicVideoTrackingFocus(at: point, focusMode: .strong)
+                    return
+                }
+                #endif
+                if dev.isFocusPointOfInterestSupported, dev.isFocusModeSupported(.continuousAutoFocus) {
+                    dev.focusPointOfInterest = point
+                    dev.focusMode = .continuousAutoFocus
+                }
+                if dev.isExposurePointOfInterestSupported, dev.isExposureModeSupported(.continuousAutoExposure) {
+                    dev.exposurePointOfInterest = point
+                    dev.exposureMode = .continuousAutoExposure
+                }
+            }
+            dev.unlockForConfiguration()
+            if let problem { Log.add("focus: \(problem)") }
+        }
+    }
+
+    // MARK: Blur
+
+    private func blurChanged() {
+        let on = blurOn, kind = blurKind
+        queue.async {
+            let before = self.config
+            self.config.blurOn = on
+            self.config.blurKind = kind
+            guard before.blurOn != on || (on && before.blurKind != kind) else { return }
+            if self.session.outputs.isEmpty { return } // simulator run: no camera
+            self.useCamera(front: self.usingFront)
+        }
+    }
+
+    private func blurStrengthChanged() {
+        let value = blurStrength
+        queue.async {
+            self.config.blurStrength = value
+            self.blur.strength = value
+            if self.appleBlurRuns, let input = self.videoInput { self.setAperture(input) }
+        }
+    }
+
+    // MARK: Microphone
+
+    private func setUpSound() {
+        let s = AVAudioSession.sharedInstance()
+        do {
+            // .default, not .videoRecording: only so iOS takes a Bluetooth mic as input.
+            try s.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
+            try s.setActive(true)
+        } catch { say("Sound setup failed: \(error.localizedDescription)") }
+        chooseMic()
+    }
+
+    /// The mic picked last time, else Bluetooth (DJI Mic), then USB, then wired, then the iPhone.
+    private func chooseMic() {
+        let s = AVAudioSession.sharedInstance()
+        let found = s.availableInputs ?? []
+        let saved = UserDefaults.standard.string(forKey: "mic")
+        let order: [AVAudioSession.Port] = [.bluetoothHFP, .usbAudio, .headsetMic]
+        let best = found.first { $0.portName == saved }
+            ?? order.compactMap { type in found.first { $0.portType == type } }.first
+        if let best { try? s.setPreferredInput(best) }
+        refreshMics()
+    }
+
+    func select(_ port: AVAudioSessionPortDescription) {
+        UserDefaults.standard.set(port.portName, forKey: "mic")
+        do { try AVAudioSession.sharedInstance().setPreferredInput(port) } catch { say("Could not use \(port.portName).") }
+        refreshMics()
+    }
+
+    @objc private func routeChanged(_ note: Notification) {
+        let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
+        DispatchQueue.main.async {
+            let before = self.micName
+            // A mic that is switched on later becomes the input, but never in the middle of a take.
+            if reason == .newDeviceAvailable, !self.isRecording { self.chooseMic() } else { self.refreshMics() }
+            if self.isRecording, self.micName != before {
+                Log.add("mic changed: \(before) -> \(self.micName)")
+                self.say("Mic is now \(self.micName).")
+            }
+        }
+    }
+
+    private func refreshMics() {
+        let s = AVAudioSession.sharedInstance()
+        mics = s.availableInputs ?? []
+        let now = s.currentRoute.inputs.first
+        micIsExternal = now != nil && now?.portType != .builtInMic
+        micName = micIsExternal ? now?.portName ?? "" : "iPhone mic"
+    }
+
+    private func readLevel() {
+        guard let db = audioOut.connection(with: .audio)?.audioChannels.first?.averagePowerLevel else { return }
+        level = max(0, min(1, (db + 50) / 50))
+    }
+
+    // MARK: Record
+
+    static let takesFolder: URL = {
+        let u = URL.documentsDirectory.appendingPathComponent("Takes")
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }()
+
+    /// The clock of the frames and the sound.
+    private var now: CMTime { CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()) }
+
+    func startRecording() {
+        guard !isRecording else { return }
+        let free = (try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage ?? .max
+        guard free > 500_000_000 else { say("The iPhone is full. Free some space first."); return }
+        if free < 3_000_000_000 { say("Little space left: about \(free / 150_000_000) minutes.") }
+        isRecording = true
+        recordingSince = Date()
+        Log.begin()
+        Log.add("mic \(micName)")
+        speech.start()
+        let start = now
+        let url = Self.takesFolder.appendingPathComponent("take-\(Int(Date().timeIntervalSince1970)).mov")
+        queue.async {
+            var video = TakeWriter.plainVideo
+            if self.videoOut.connection(with: .video) != nil,
+               let best = self.videoOut.recommendedVideoSettingsForAssetWriter(writingTo: .mov) { video = best }
+            var compression = video[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+            compression[AVVideoAverageBitRateKey] = max(18_000_000, compression[AVVideoAverageBitRateKey] as? Int ?? 0)
+            video[AVVideoCompressionPropertiesKey] = compression
+            var audio = TakeWriter.plainAudio
+            if self.audioOut.connection(with: .audio) != nil,
+               let best = self.audioOut.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any] { audio = best }
+            do {
+                self.stopAt = nil
+                self.writer = try TakeWriter(url: url, video: video, audio: audio, start: start)
+            } catch {
+                self.speech.stop()
+                DispatchQueue.main.async {
+                    self.isRecording = false
+                    self.recordingSince = nil
+                    self.say("Could not start: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func stopRecording() {
+        guard isRecording else { return }
+        isRecording = false
+        recordingSince = nil
+        speech.stop()
+        let stop = now
+        // The save must finish when the app goes to the background.
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
+        let done = { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) } }
+        queue.async {
+            guard let mine = self.writer else { done(); return }
+            // Stabilized video comes in late. Take its frames up to the stop time, then close the file.
+            self.stopAt = stop
+            self.queue.asyncAfter(deadline: .now() + (self.session.isRunning ? 1.5 : 0)) {
+                if self.writer === mine { self.finishTake() }
+                done()
+            }
+        }
+    }
+
+    /// Runs on `queue`.
+    private func finishTake() {
+        guard let w = writer else { return }
+        writer = nil
+        stopAt = nil
+        if appleBlurRuns, let videoInput { setAperture(videoInput) } // a change made during the take
+        Log.add(String(format: "take finished: %d frames, %d lost, blur %.1f ms, heat %d",
+                       w.frames, w.lostFrames, blur.averageMilliseconds, ProcessInfo.processInfo.thermalState.rawValue))
+        Log.save()
+        w.finish { url, reason in
+            DispatchQueue.main.async {
+                guard let url else { self.say("Take not saved: \(reason ?? "")", stay: true); return }
+                self.saveToPhotos(url)
+            }
+        }
+    }
+
+    func capture(video sb: CMSampleBuffer) {
+        if writer != nil, let stop = stopAt, sb.presentationTimeStamp >= stop { finishTake() }
+        var frame = sb
+        if config.blurOn, !appleBlurRuns {
+            if let blurred = blur.apply(to: sb) { frame = blurred } else if !blurFailed {
+                blurFailed = true
+                Log.add("blur failed: \(blur.problem ?? "no mask")")
+                tell("The blur does not run on this iPhone.")
+            }
+            show(frame)
+        } else {
+            #if targetEnvironment(simulator)
+            show(frame) // no camera, so no camera preview
+            #endif
+        }
+        writer?.add(video: frame)
+        if let problem = writer?.problem {
+            Log.add("writer: \(problem)")
+            DispatchQueue.main.async { self.stopRecording() }
+        }
+    }
+
+    func capture(audio sb: CMSampleBuffer) {
+        guard let writer else { return }
+        if let stop = stopAt, sb.presentationTimeStamp >= stop { return }
+        speech.append(sb)
+        writer.add(audio: sb)
+    }
+
+    private func show(_ sb: CMSampleBuffer) {
+        var copy: CMSampleBuffer?
+        CMSampleBufferCreateCopy(allocator: nil, sampleBuffer: sb, sampleBufferOut: &copy)
+        guard let copy else { return }
+        if let list = CMSampleBufferGetSampleAttachmentsArray(copy, createIfNecessary: true) as? [NSMutableDictionary] {
+            list.first?[kCMSampleAttachmentKey_DisplayImmediately as String] = true
+        }
+        let r = screen.sampleBufferRenderer
+        if r.status == .failed { r.flush() }
+        r.enqueue(copy)
+        DispatchQueue.main.async { if !self.showsProcessedFrames { self.showsProcessedFrames = true } }
+    }
+
+    // MARK: Keep the take
+
+    /// The take goes to Photos. The newest one also stays in the app for a quick look.
+    private func saveToPhotos(_ url: URL) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { self.lastTake = url; self.say("Allow Photos in Settings > Prompter. The take is safe in the app.", stay: true) }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            }) { ok, error in
+                DispatchQueue.main.async {
+                    guard ok else {
+                        self.lastTake = url
+                        self.say("Photos did not take it: \(error?.localizedDescription ?? "unknown"). The take is safe in the app.", stay: true)
+                        return
+                    }
+                    // take-….mov becomes last-….mov; the older one goes.
+                    for old in Self.files("last-") { try? FileManager.default.removeItem(at: old) }
+                    let last = Self.takesFolder.appendingPathComponent(
+                        url.lastPathComponent.replacingOccurrences(of: "take-", with: "last-"))
+                    try? FileManager.default.moveItem(at: url, to: last)
+                    self.lastTake = last
+                    self.say("Saved to Photos")
+                }
+            }
+        }
+    }
+
+    private static func files(_ prefix: String) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: takesFolder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix(prefix) }
+    }
+
+    /// Takes that a crash or a missing Photos permission left behind.
+    private func saveForgottenTakes() {
+        lastTake = Self.files("last-").first
+        for f in Self.files("take-") {
+            Log.add("found an unsaved take: \(f.lastPathComponent)")
+            saveToPhotos(f)
+        }
+    }
+
+    // MARK: Interruptions
+
+    @objc private func interrupted(_ note: Notification) {
+        let raw = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int ?? 0
+        Log.add("camera interrupted, reason \(raw)")
+        DispatchQueue.main.async {
+            if self.isRecording { self.stopRecording(); self.say("Stopped by a call or another app. The take is saved.") }
+        }
+    }
+
+    @objc private func interruptionEnded() {
+        queue.async { if !self.session.isRunning { self.session.startRunning() } }
+    }
+
+    @objc private func sessionFailed(_ note: Notification) {
+        let e = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
+        Log.add("camera error \(e?.code ?? 0) \(e?.localizedDescription ?? "")")
+        DispatchQueue.main.async { if self.isRecording { self.stopRecording() } }
+        queue.asyncAfter(deadline: .now() + 1) { if !self.session.isRunning { self.session.startRunning() } }
+    }
+
+    // MARK: Notices
+
+    /// A short line above the controls. Goes away by itself unless `stay`.
+    func say(_ text: String, stay: Bool = false) {
+        notice = text
+        noticeNumber += 1
+        let mine = noticeNumber
+        guard !stay else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if self.noticeNumber == mine { self.notice = "" } }
+    }
+
+    private func tell(_ text: String) { DispatchQueue.main.async { self.say(text) } }
+
+    #if targetEnvironment(simulator)
+    /// The simulator has no camera: TestRun gives names and numbers that a phone would give.
+    func pretend(mic: String, zoomSteps: [Double]) {
+        micName = mic
+        micIsExternal = true
+        self.zoomSteps = zoomSteps
+    }
+
+    func pretend(level: Float) { self.level = level }
+
+    func onCaptureQueue(_ work: @escaping () -> Void) { queue.async(execute: work) }
+    #endif
+}
+
+extension Camera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output === videoOut { capture(video: sb) } else { capture(audio: sb) }
+    }
+}

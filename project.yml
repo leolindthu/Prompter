@@ -7,18 +7,31 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "4"
+    CURRENT_PROJECT_VERSION: "6"
 targets:
   Prompter:
     type: application
     platform: iOS
-    sources: [Prompter]
+    sources:
+      - path: Prompter
+      - path: speech # the speech model, from scripts/fetch.sh
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.libra8269.forest1037 # friend ad hoc profile; use com.leolind.prompter for the Xcode route
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_KEY_CFBundleDisplayName: Prompter
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Prompter/Prompter-Bridging.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/Vendor/include
+        OTHER_LDFLAGS:
+          - $(SRCROOT)/Vendor/$(PLATFORM_NAME)/libsherpa-onnx.a
+          - $(SRCROOT)/Vendor/$(PLATFORM_NAME)/libonnxruntime.a
+          - -lc++
+          - -weak_framework
+          - CoreML
     info:
       path: Prompter/Info.plist
       properties:
@@ -26,9 +39,11 @@ targets:
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true # takes also show in the Files app
+        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Prompter records video of you.
         NSMicrophoneUsageDescription: Prompter records your voice from the iPhone mic or an external mic.
-        NSSpeechRecognitionUsageDescription: Prompter listens to your voice to scroll the script.
         NSPhotoLibraryAddUsageDescription: Prompter saves your takes to Photos.
     scheme:
       testTargets: [PrompterTests]
@@ -38,3 +53,7 @@ targets:
     sources: [PrompterTests]
     dependencies:
       - target: Prompter
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        HEADER_SEARCH_PATHS: $(SRCROOT)/Vendor/include

@@ -1,131 +1,79 @@
-name: Prompter iOS build
+name: Prompter
 on:
   push:
   workflow_dispatch:
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 jobs:
   build:
     runs-on: macos-15
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Use the newest Xcode (iOS 26 SDK for Cinematic capture)
-        run: |
-          ls -d /Applications/Xcode*.app
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          [ -n "$X" ] && sudo xcode-select -s "$X"
-          xcodebuild -version; xcrun swift --version
-      - run: brew install xcodegen && xcodegen generate
-      - name: Unit tests (simulator)
-        run: |
-          SIM=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+( Pro)? \(' | sed 's/ ($//')
-          echo "Simulator: $SIM"
-          xcodebuild test -project Prompter.xcodeproj -scheme Prompter \
-            -destination "platform=iOS Simulator,name=$SIM" CODE_SIGNING_ALLOWED=NO | tail -60
+      - uses: ./.github/actions/prepare
       - name: Device build (unsigned)
         run: |
+          set -o pipefail
           xcodebuild build -project Prompter.xcodeproj -scheme Prompter -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tail -30
+            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 \
+            || { grep -E 'error:|Undefined|ld: ' build.log | sort -u | head -60; exit 1; }
+          grep -E 'Prompter/.*warning:' build.log | sort -u | head -20 || true
           mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/Prompter.app Payload/
-          zip -qr Prompter-unsigned.ipa Payload
+          zip -qr Prompter-unsigned.ipa Payload && ls -l Prompter-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: Prompter-unsigned-ipa
           path: Prompter-unsigned.ipa
-  demo:
-    if: github.event_name == 'workflow_dispatch'
+
+  simulator:
     runs-on: macos-15
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Use the newest Xcode (iOS 26 SDK for Cinematic capture)
+      - uses: ./.github/actions/prepare
+      - name: Unit tests
         run: |
-          ls -d /Applications/Xcode*.app
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          [ -n "$X" ] && sudo xcode-select -s "$X"
-          xcodebuild -version; xcrun swift --version
-      - run: brew install xcodegen && xcodegen generate
-      - name: Record simulator demo
+          set -o pipefail
+          SIM=$(xcrun simctl list devices available | grep -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//' | sort -V | tail -1)
+          echo "SIM=$SIM" | tee -a "$GITHUB_ENV"
+          xcodebuild test -project Prompter.xcodeproj -scheme Prompter -derivedDataPath build \
+            -destination "platform=iOS Simulator,name=$SIM" CODE_SIGNING_ALLOWED=NO > test.log 2>&1 \
+            || { grep -E 'error:|Undefined|ld: |failed' test.log | sort -u | head -60; exit 1; }
+          grep -E "Test Case.*(passed|failed)|Executed" test.log
+      - name: Real takes in the simulator
         run: |
-          SIM=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//')
-          echo "Simulator: $SIM"
-          xcodebuild build -project Prompter.xcodeproj -scheme Prompter -destination "platform=iOS Simulator,name=$SIM" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tail -5
-          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
-          xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/Prompter.app
-          xcrun simctl privacy booted grant all app.libra8269.forest1037 || true
-          xcrun simctl launch booted app.libra8269.forest1037 -demo; sleep 15; xcrun simctl terminate booted app.libra8269.forest1037
-          xcrun simctl io booted recordVideo --codec=h264 --force demo.mp4 & REC=$!
-          sleep 2
-          xcrun simctl launch booted app.libra8269.forest1037 -demo
-          sleep 9; xcrun simctl io booted screenshot shot.png
-          sleep 32; xcrun simctl io booted screenshot inbox.png
-          kill -INT $REC; wait $REC || true
-          ls ~/Library/Logs/DiagnosticReports | grep -i prompter || echo "no crash reports"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Prompter-demo
-          path: |
-            demo.mp4
-            shot.png
-            inbox.png
-  speechtest:
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [clean, stress]
-        voice: [zh, both]
-    runs-on: macos-15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - name: Use the newest Xcode (iOS 26 SDK for Cinematic capture)
-        run: |
-          ls -d /Applications/Xcode*.app
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          [ -n "$X" ] && sudo xcode-select -s "$X"
-          xcodebuild -version; xcrun swift --version
-      - run: brew install xcodegen && xcodegen generate
-      - name: Speak a hard bilingual script (skipped line, changed line, over 60 s), play it into the real recognizer
-        run: |
-          ZH=$(say -v '?' | grep -E '^Tingting ' >/dev/null && echo Tingting || say -v '?' | grep -m1 zh_CN | awk '{print $1}')
-          python3 tests/make_audio.py "$ZH" Samantha ${{ matrix.variant }}
-          afconvert -f AIFF -d BEI16@22050 hard.wav hard.aiff
-          SIM=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//')
-          xcodebuild build -project Prompter.xcodeproj -scheme Prompter -destination "platform=iOS Simulator,name=$SIM" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tail -3
-          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" -b
-          APP=$(defaults read "$PWD/build/Build/Products/Debug-iphonesimulator/Prompter.app/Info" CFBundleIdentifier)
-          xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/Prompter.app
-          xcrun simctl privacy booted grant all "$APP" || true
-          xcrun simctl launch booted "$APP" -demo; sleep 12; xcrun simctl terminate booted "$APP"
-          DOCS="$(xcrun simctl get_app_container booted "$APP" data)/Documents"; mkdir -p "$DOCS"
-          # simctl cannot grant Speech Recognition; write it into the simulator's TCC database.
-          UDID=$(xcrun simctl list devices booted -j | python3 -c "import json,sys;print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v][0])")
-          xcrun simctl shutdown "$UDID"
-          TCC=~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/TCC/TCC.db
-          sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags) VALUES ('kTCCServiceSpeechRecognition', '$APP', 0, 2, 2, 1, 0);"
-          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
-          cp hard.aiff "$DOCS/"; cp tests/hard_script.txt "$DOCS/"
-          xcrun simctl io booted recordVideo --codec=h264 --force speechtest.mp4 & REC=$!
-          sleep 2
-          xcrun simctl launch booted "$APP" -speechtest hard.aiff -script hard_script.txt -voice ${{ matrix.voice }}
-          for i in $(seq 1 90); do [ -f "$DOCS/speechtest.txt" ] && break; sleep 2; done
-          kill -INT $REC; wait $REC || true
-          cp "$DOCS/speechtest.txt" . || echo "no log"
-          grep -v '^heard' speechtest.txt | head -80
-          python3 tests/score.py speechtest.txt | tee score.txt
+          bash tests/simulator.sh "$SIM"
+          python3 tests/score.py out/clean.txt hard_timing.clean.json 12
+          python3 tests/score.py out/stress.txt hard_timing.stress.json 11
+          [ -s out/crash.txt ] && { cat out/crash.txt; exit 1; } || echo "no crash reports"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Prompter-speechtest-${{ matrix.variant }}-${{ matrix.voice }}
-          path: |
-            speechtest.mp4
-            speechtest.txt
-            score.txt
-            hard_timing.json
+          name: Prompter-simulator
+          path: out
+
+  blur:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Blur a stock clip with the app's blur code
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"
+          python3 -m venv v && v/bin/pip install -q opencv-python-headless numpy &
+          swiftc -O -swift-version 5 bench/blur/main.swift Prompter/PortraitBlur.swift -o blurtool
+          wait
+          code=0
+          for id in 41272 41291; do
+            mkdir -p out/$id
+            curl -fsSL --retry 4 -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4
+            ./blurtool $id.mp4 out/$id 0.6 150
+            v/bin/python tests/blur_score.py $id.mp4 out/$id/blurred.mov out/$id/mask.raw out/$id/sheet.jpg || code=1
+          done
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Prompter-blur
+          path: out

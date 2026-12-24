@@ -1,0 +1,114 @@
+import AVFoundation
+import XCTest
+@testable import Prompter
+
+final class TakeTests: XCTestCase {
+    private let size = CGSize(width: 360, height: 640)
+    private var video: [String: Any] {
+        [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height]
+    }
+
+    private func newURL() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov") }
+
+    private func frame(_ t: Double, bright: Bool) -> CMSampleBuffer {
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]] as CFDictionary, &pb)
+        CVPixelBufferLockBaseAddress(pb!, [])
+        memset(CVPixelBufferGetBaseAddress(pb!)!, bright ? 255 : 0, CVPixelBufferGetDataSize(pb!))
+        CVPixelBufferUnlockBaseAddress(pb!, [])
+        var format: CMFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pb!, formatDescriptionOut: &format)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+                                        presentationTimeStamp: CMTime(seconds: t, preferredTimescale: 600), decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pb!, formatDescription: format!,
+                                                 sampleTiming: &timing, sampleBufferOut: &sb)
+        return sb!
+    }
+
+    private func sound(_ t: Double, seconds: Double, loud: Bool) -> CMSampleBuffer {
+        let f = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 1, interleaved: true)!
+        let n = AVAudioFrameCount(seconds * 48_000)
+        let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: n)!
+        b.frameLength = n
+        for i in 0..<Int(n) { b.int16ChannelData![0][i] = loud ? (i / 24 % 2 == 0 ? 12_000 : -12_000) : 0 }
+        return TestRun.sample(b, at: CMTime(seconds: t, preferredTimescale: 48_000))!
+    }
+
+    /// Ten seconds of talk, then the app dies: no stop, no finish. The file must still play.
+    func testTakeSurvivesACrash() async throws {
+        let url = newURL()
+        let w = try TakeWriter(url: url, video: video, audio: TakeWriter.plainAudio, start: CMTime(seconds: 100, preferredTimescale: 600))
+        for i in 0..<300 {
+            let t = 100 + Double(i) / 30
+            w.add(video: frame(t, bright: i % 2 == 0))
+            w.add(audio: sound(t, seconds: 1.0 / 30, loud: true))
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        try await Task.sleep(for: .seconds(1))
+        let copy = newURL()
+        try FileManager.default.copyItem(at: url, to: copy)
+        let asset = AVURLAsset(url: copy)
+        let seconds = try await asset.load(.duration).seconds
+        let playable = try await asset.load(.isPlayable)
+        XCTAssertTrue(playable)
+        XCTAssertGreaterThan(seconds, 6)
+        withExtendedLifetime(w) {}
+    }
+
+    /// Stabilized pictures reach the app one second after their sound. A flash and a beep at the
+    /// same moment must stay together in the file, and nothing from before the start may be in it.
+    func testSoundAndPictureStayTogether() async throws {
+        let url = newURL()
+        let w = try TakeWriter(url: url, video: video, audio: TakeWriter.plainAudio, start: CMTime(seconds: 50, preferredTimescale: 600))
+        for i in -30..<150 {
+            let t = 50 + Double(i) / 30 // time of the picture; the sound is one second further
+            if i < 120 { w.add(audio: sound(t + 1, seconds: 1.0 / 30, loud: t + 1 >= 52.999)) }
+            w.add(video: frame(t, bright: t >= 52.999))
+            try await Task.sleep(for: .milliseconds(6))
+        }
+        let saved = await withCheckedContinuation { c in w.finish { url, _ in c.resume(returning: url) } }
+        let asset = AVURLAsset(url: try XCTUnwrap(saved))
+        let flash = try await firstTime(asset, .video, [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]) { sb in
+            let pb = sb.imageBuffer!
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+            return CVPixelBufferGetBaseAddress(pb)!.load(as: UInt8.self) > 128 ? 0 : nil
+        }
+        let beep = try await firstTime(asset, .audio, [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+                                                       AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]) { sb in
+            guard let (samples, rate) = SpeechEngine.mono(sb) else { return nil }
+            return samples.firstIndex { abs($0) > 0.1 }.map { Double($0) / Double(rate) }
+        }
+        XCTAssertEqual(flash, 3, accuracy: 0.05)
+        XCTAssertEqual(flash, beep, accuracy: 0.05)
+        XCTAssertEqual(w.lostFrames, 0)
+    }
+
+    private func firstTime(_ asset: AVAsset, _ type: AVMediaType, _ settings: [String: Any],
+                           _ find: (CMSampleBuffer) -> Double?) async throws -> Double {
+        let track = try await asset.loadTracks(withMediaType: type)[0]
+        let reader = try AVAssetReader(asset: asset)
+        let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        reader.add(out)
+        reader.startReading()
+        while let sb = out.copyNextSampleBuffer() {
+            if sb.numSamples > 0, let d = find(sb) { return sb.presentationTimeStamp.seconds + d }
+        }
+        XCTFail("nothing found in \(type.rawValue)")
+        return -1
+    }
+
+    func testTakeWithoutPictureSaysSo() async throws {
+        let w = try TakeWriter(url: newURL(), video: video, audio: TakeWriter.plainAudio, start: .zero)
+        let reason: String? = await withCheckedContinuation { c in w.finish { url, reason in XCTAssertNil(url); c.resume(returning: reason) } }
+        XCTAssertEqual(reason, "No picture arrived.")
+    }
+
+    /// The camera code throws Objective-C exceptions for wrong settings. They must not end the app.
+    func testCameraExceptionIsCaught() {
+        let text = PRTry { NSException(name: .invalidArgumentException, reason: "test", userInfo: nil).raise() }
+        XCTAssertEqual(text, "NSInvalidArgumentException: test")
+    }
+}
