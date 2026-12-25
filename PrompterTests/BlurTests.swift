@@ -64,6 +64,24 @@ final class BlurTests: XCTestCase {
         }
     }
 
+    /// A light shirt fills nearly the whole width, an arm is up, and a dark gap lies between them. The gap stays dark.
+    func testNoGlowBesideARaisedArm() {
+        let size = CGRect(x: 0, y: 0, width: 1080, height: 1920)
+        let gap = CGRect(x: 100, y: 500, width: 120, height: 600)
+        let dark = CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05)).cropped(to: size)
+        let picture = CIImage(color: CIColor(red: 0.8, green: 0.75, blue: 0.7)).cropped(to: CGRect(x: 0, y: 0, width: 1080, height: 1100))
+        let shirt = dark.cropped(to: gap).composited(over: picture).composited(over: dark)
+        let body = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 540, height: 550))
+        let hole = CIImage(color: .black).cropped(to: CGRect(x: 50, y: 250, width: 60, height: 300))
+        let mask = hole.composited(over: body).composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 540, height: 960)))
+        let result = PortraitBlur.compose(shirt, mask: mask, fine: true, strength: 0.6)
+        for y in [650, 800, 950, 1050] {
+            var px = [UInt8](repeating: 0, count: 4)
+            CIContext().render(result, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 160, y: y, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            XCTAssertLessThan(px[0], 45, "height \(y)")
+        }
+    }
+
     /// The search takes the strip of dark wall between hair and ceiling for hair. It must go. Real hair up to the line stays.
     func testNoFlatLidOnTheHair() {
         let w = 540, h = 960

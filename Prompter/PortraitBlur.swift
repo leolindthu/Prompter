@@ -233,21 +233,25 @@ final class PortraitBlur {
         cut.maskImage = grow.outputImage
         // Fill the hole with the background left and right of it, at the same height. So a line behind the head,
         // as the edge of a ceiling, goes on behind it, and no light or dark arch stands around the hair.
-        // A small gap, as between two fingers, has no background close by. There the simply blurred picture is used.
+        // A row that is nearly all person takes the background from all sides. Only a picture that is nearly all person
+        // takes the simply blurred picture, else the shirt would glow in the gap beside a raised arm.
         var filled = small.clampedToExtent().applyingGaussianBlur(sigma: 8).cropped(to: smallExtent)
         let holed = cut.outputImage?.cropped(to: smallExtent)
-        for radius: Float in [60, 12] { // from far, then from near
-            let wide = CIFilter.motionBlur()
-            wide.inputImage = holed
-            wide.angle = 0
-            wide.radius = radius
-            let known = CIFilter.colorMatrix() // red = 6 x cover
-            known.inputImage = wide.outputImage
-            known.rVector = CIVector(x: 0, y: 0, z: 0, w: 6)
+        func along(_ radius: Float) -> CIImage? {
+            let row = CIFilter.motionBlur()
+            row.inputImage = holed
+            row.angle = 0
+            row.radius = radius
+            return row.outputImage
+        }
+        for (wide, sure) in [(holed?.applyingGaussianBlur(sigma: 30), 20.0), (along(60), 20), (along(12), 6)] { // from far to near
+            let known = CIFilter.colorMatrix() // red = cover, made stronger
+            known.inputImage = wide
+            known.rVector = CIVector(x: 0, y: 0, z: 0, w: sure)
             known.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
             known.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
             let layer = CIFilter.blendWithRedMask()
-            layer.inputImage = wide.outputImage?.unpremultiplyingAlpha().settingAlphaOne(in: smallExtent).cropped(to: smallExtent)
+            layer.inputImage = wide?.unpremultiplyingAlpha().settingAlphaOne(in: smallExtent).cropped(to: smallExtent)
             layer.backgroundImage = filled
             layer.maskImage = known.outputImage?.applyingFilter("CIColorClamp").cropped(to: smallExtent)
             filled = layer.outputImage?.cropped(to: smallExtent) ?? filled
