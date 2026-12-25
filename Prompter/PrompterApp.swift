@@ -173,8 +173,9 @@ struct ContentView: View {
                         .font(.subheadline.weight(.bold)).foregroundStyle(.yellow).lineLimit(1)
                 }
             }
-            HStack(spacing: 10) {
-                micMenu.frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 0) { // the zoom steps stand in the middle of the free room, so no name runs into them
+                micMenu.layoutPriority(1)
+                Spacer(minLength: 14)
                 HStack(spacing: camera.zoomSteps.count > 3 ? 8 : 22) { // each step is 36 points wide or more
                     ForEach(camera.zoomSteps, id: \.self) { z in
                         let on = abs(camera.zoom - z) < 0.05
@@ -187,16 +188,17 @@ struct ContentView: View {
                     }
                 }
                 .fixedSize()
+                Spacer(minLength: 14)
                 Group {
                     if let since = camera.recordingSince {
                         Text(since, style: .timer).font(.system(size: 17, weight: .bold).monospacedDigit()).foregroundStyle(.red)
-                            .multilineTextAlignment(.trailing)
+                            .multilineTextAlignment(.trailing).lineLimit(1).minimumScaleFactor(0.7)
                     } else {
                         Button { sheet = .settings } label: { Image(systemName: "slider.horizontal.3").font(.system(size: 19, weight: .semibold)) }
                             .accessibilityLabel("Settings")
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(width: 56, alignment: .trailing) // room for the time, so nothing moves when a take starts
             }
         }
         .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
