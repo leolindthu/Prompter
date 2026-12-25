@@ -29,6 +29,7 @@ shot() { # name, seconds, arguments
   local name=$1 wait=$2; shift 2
   xcrun simctl launch --terminate-running-process booted $APP -test -script hard_script.txt -video 41291.mp4 "$@" > /dev/null
   sleep $wait; xcrun simctl io booted screenshot out/$name.png 2>/dev/null
+  cp "$DOCS/last-take.txt" out/$name.log
 }
 
 xcrun simctl io booted recordVideo --codec=h264 --force out/clean.mp4 & REC=$!

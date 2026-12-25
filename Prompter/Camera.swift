@@ -620,7 +620,7 @@ final class Camera: NSObject, ObservableObject {
     }
 
     /// Takes that a crash or a missing Photos permission left behind.
-    private func saveForgottenTakes() {
+    func saveForgottenTakes() {
         lastTake = Self.files("last-").first
         for f in Self.files("take-") {
             Log.add("found an unsaved take: \(f.lastPathComponent)")

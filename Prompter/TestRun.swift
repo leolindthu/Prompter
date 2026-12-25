@@ -33,11 +33,17 @@ enum TestRun {
             SentScript(id: 3, title: "Why Tsinghua", text: "大家好，我是 Leo。很多人问我为什么去清华。", created_at: "2026-12-24T07:45:46+00:00"),
             SentScript(id: 2, title: "Three mistakes in a personal statement", text: "Most people start with a quote. Do not.", created_at: "2026-12-23T18:05:00+00:00"),
         ]
-        if let v = file("-video") { Task.detached { await playVideo(v, into: camera) } }
+        camera.saveForgottenTakes()
+        // A thread of its own: reading blocks, and the simulator gives Swift tasks very few threads.
+        if let v = file("-video") { Thread.detachNewThread { playVideo(v, into: camera) } }
         Task { await camera.getSpeechModel() }
         try? await Task.sleep(for: .seconds(2))
         if let s = value("-open"), let sheet = ContentView.Sheet(rawValue: s) { open(sheet) }
-        guard CommandLine.arguments.contains("-record") else { return }
+        guard CommandLine.arguments.contains("-record") else {
+            try? await Task.sleep(for: .seconds(3))
+            Log.save()
+            return
+        }
 
         toggle()
         var notes: [String] = []
@@ -68,11 +74,11 @@ enum TestRun {
     }
 
     /// Plays the file again and again at its own speed.
-    private static func playVideo(_ url: URL, into camera: Camera) async {
+    private static func playVideo(_ url: URL, into camera: Camera) {
         let asset = AVURLAsset(url: url)
         while true {
             do {
-                guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw CocoaError(.fileReadUnknown) }
+                guard let track = asset.tracks(withMediaType: .video).first else { throw CocoaError(.fileReadUnknown) }
                 let reader = try AVAssetReader(asset: asset)
                 let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
                     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -85,7 +91,7 @@ enum TestRun {
                     let wait = (start + frame.presentationTimeStamp - CMClockGetTime(CMClockGetHostTimeClock())).seconds
                     // A slow Mac: the film plays slower. A camera, too, always gives the newest frame.
                     if wait < -0.1 { start = start + CMTime(seconds: -wait, preferredTimescale: 90_000) }
-                    if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                    if wait > 0 { Thread.sleep(forTimeInterval: wait) }
                     var timing = CMSampleTimingInfo(duration: frame.duration, presentationTimeStamp: start + frame.presentationTimeStamp,
                                                     decodeTimeStamp: .invalid)
                     var copy: CMSampleBuffer?
@@ -98,7 +104,7 @@ enum TestRun {
                 Log.add("test film: \(frames) frames")
             } catch {
                 Log.add("test film: \(error)")
-                try? await Task.sleep(for: .seconds(0.5))
+                Thread.sleep(forTimeInterval: 0.5)
             }
         }
     }
