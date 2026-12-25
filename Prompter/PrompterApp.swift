@@ -66,6 +66,10 @@ struct ContentView: View {
                     overPicture
                         .padding(.horizontal, 20)
                         .padding(.bottom, 12)
+                        .background(alignment: .bottom) { // so the white signs also show on a white shirt
+                            LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 120).allowsHitTesting(false)
+                        }
                     controls
                         .padding(.horizontal, 26)
                         .frame(height: max(96, H - picture - geo.safeAreaInsets.bottom + 8))
@@ -120,7 +124,7 @@ struct ContentView: View {
             .frame(height: height)
             .background(alignment: .top) {
                 LinearGradient(stops: [.init(color: .black.opacity(0.72), location: 0),
-                                       .init(color: .black.opacity(0.6), location: 0.62),
+                                       .init(color: .black.opacity(0.62), location: 0.78),
                                        .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
                     .frame(height: height + 50)
                     .allowsHitTesting(false)
@@ -134,7 +138,7 @@ struct ContentView: View {
     private func heightHandle(_ height: Double) -> some View {
         Capsule().fill(.white.opacity(0.55)).frame(width: 40, height: 4)
             .frame(width: 120, height: 36).contentShape(Rectangle())
-            .offset(y: 18)
+            .offset(y: 32)
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { v in
                     let start = heightAtStart ?? textHeight
@@ -153,19 +157,19 @@ struct ContentView: View {
             if !camera.notice.isEmpty {
                 Text(camera.notice).font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
             }
+            if camera.blurOn, !camera.isRecording {
+                HStack(spacing: 12) {
+                    Image(systemName: "camera.aperture").font(.footnote)
+                    Slider(value: $camera.blurStrength, in: 0...1).tint(.yellow)
+                }
+                .frame(maxWidth: 230)
+                .accessibilityLabel("Blur strength")
+            }
             if inbox.newCount > 0, !camera.isRecording {
                 Button { sheet = .inbox } label: {
                     Text(inbox.newCount == 1 ? "New script: \(inbox.scripts[0].title)" : "\(inbox.newCount) new scripts")
                         .font(.subheadline.weight(.bold)).foregroundStyle(.yellow).lineLimit(1)
                 }
-            }
-            if camera.blurOn, !camera.isRecording {
-                HStack(spacing: 12) {
-                    Image(systemName: "circle.lefthalf.filled").font(.footnote)
-                    Slider(value: $camera.blurStrength, in: 0...1).tint(.yellow)
-                }
-                .frame(maxWidth: 230)
-                .accessibilityLabel("Blur strength")
             }
             HStack(spacing: 10) {
                 micMenu.frame(maxWidth: .infinity, alignment: .leading)
@@ -236,7 +240,7 @@ struct ContentView: View {
             icon("arrow.triangle.2.circlepath", "Flip camera") { camera.flip() }
             Spacer()
             Button { sheet = .take } label: { TakeThumbnail(url: camera.lastTake) }
-                .disabled(camera.lastTake == nil).opacity(camera.isRecording ? 0 : 1)
+                .disabled(camera.lastTake == nil).opacity(camera.isRecording || camera.lastTake == nil ? 0 : 1)
                 .accessibilityLabel("Last take")
         }
     }

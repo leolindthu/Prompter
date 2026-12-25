@@ -20,6 +20,7 @@ final class Camera: NSObject, ObservableObject {
     @Published private(set) var level: Float = 0      // 0 ... 1
     @Published private(set) var notice = ""
     @Published private(set) var lastTake: URL?
+    @Published private(set) var hasAppleBlur = false // this iPhone and iOS can do Apple Cinematic
 
     @Published var blurOn = UserDefaults.standard.bool(forKey: "blurOn") {
         didSet { UserDefaults.standard.set(blurOn, forKey: "blurOn"); blurChanged() }
@@ -101,6 +102,8 @@ final class Camera: NSObject, ObservableObject {
             levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.readLevel() }
         }
         queue.async {
+            let can = self.cinematicCamera(front: true) != nil || self.cinematicCamera(front: false) != nil
+            DispatchQueue.main.async { self.hasAppleBlur = can }
             self.buildSession()
             self.session.startRunning()
         }
@@ -114,7 +117,7 @@ final class Camera: NSObject, ObservableObject {
                 try await SpeechModel.fetch { part in
                     DispatchQueue.main.async {
                         self.modelPercent = Int(part * 100)
-                        let line = "Getting voice tracking, only this once: "
+                        let line = "Downloading voice tracking: "
                         guard self.notice.isEmpty || self.notice.hasPrefix(line) || self.notice.hasPrefix("Voice tracking") else { return }
                         self.say(line + "\(self.modelPercent)%", stay: true)
                     }
@@ -126,7 +129,7 @@ final class Camera: NSObject, ObservableObject {
             }
         }
         speech.load()
-        if isFirst, notice.isEmpty || notice.hasPrefix("Getting") || notice.hasPrefix("Voice") { say("Voice tracking is ready.") }
+        if isFirst, notice.isEmpty || notice.hasPrefix("Downloading") || notice.hasPrefix("Voice") { say("Voice tracking is ready.") }
     }
 
     private func buildSession() {
@@ -613,6 +616,8 @@ final class Camera: NSObject, ObservableObject {
             }
         }
     }
+
+    static func isInPhotos(_ take: URL) -> Bool { take.lastPathComponent.hasPrefix("last-") }
 
     private static func files(_ prefix: String) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: takesFolder, includingPropertiesForKeys: nil)) ?? [])

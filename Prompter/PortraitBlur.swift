@@ -30,7 +30,11 @@ final class PortraitBlur {
     /// 0 = nobody in the picture, 1 = somebody. Moves slowly, so the blur fades in and out.
     private var presence: Double?
     private(set) var problem: String?
-    private(set) var person: CVPixelBuffer? // the last mask, for the test tool
+    private(set) var found: CVPixelBuffer?  // the last mask as the search gave it
+    private(set) var person: CVPixelBuffer? // and after the steady filter, for the test tool
+    private let steady = SteadyMask()
+    private var maskPool: CVPixelBufferPool?
+    private var maskPoolSize = CGSize.zero
 
     /// The same frame with a blurred background, or nil when the person search fails.
     func apply(to sb: CMSampleBuffer) -> CMSampleBuffer? {
@@ -49,9 +53,11 @@ final class PortraitBlur {
     func render(_ source: CVPixelBuffer) -> CVPixelBuffer? {
         let t = CACurrentMediaTime()
         do { try handler.perform([request], on: source) } catch { problem = error.localizedDescription; return nil }
-        guard let mask = request.results?.first?.pixelBuffer, let target = newBuffer(like: source) else { return nil }
+        guard let raw = request.results?.first?.pixelBuffer, let target = newBuffer(like: source) else { return nil }
+        let mask = calm(raw, source) ?? raw
+        found = raw
         person = mask
-        let somebody = Self.cover(mask) > 0.01
+        let somebody = Self.cover(raw) > 0.01
         let before = presence ?? (somebody ? 1 : 0)
         if before == (somebody ? 0 : 1) || presence == nil { Log.add(somebody ? "blur: person found" : "blur: nobody in the picture") }
         let presence = min(1, max(0, before + (somebody ? 0.08 : -0.08)))
@@ -79,6 +85,44 @@ final class PortraitBlur {
             Log.add("blur: lighter person search")
         }
         return target
+    }
+
+    /// The mask without flicker, in a buffer of its own.
+    private func calm(_ mask: CVPixelBuffer, _ picture: CVPixelBuffer) -> CVPixelBuffer? {
+        let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask)
+        guard let light = Self.light(picture, w / 2, h / 2),
+              let out = Self.buffer(from: &maskPool, CGSize(width: w, height: h), &maskPoolSize, kCVPixelFormatType_OneComponent8)
+        else { return nil }
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        CVPixelBufferLockBaseAddress(out, [])
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly); CVPixelBufferUnlockBaseAddress(out, []) }
+        guard let from = CVPixelBufferGetBaseAddress(mask), let to = CVPixelBufferGetBaseAddress(out) else { return nil }
+        steady.apply(mask: from.assumingMemoryBound(to: UInt8.self), maskRow: CVPixelBufferGetBytesPerRow(mask), width: w, height: h,
+                     light: light, out: to.assumingMemoryBound(to: UInt8.self), outRow: CVPixelBufferGetBytesPerRow(out))
+        return out
+    }
+
+    /// Brightness of the picture, made small: the mean of nine points for each new point.
+    static func light(_ picture: CVPixelBuffer, _ w: Int, _ h: Int) -> [UInt8]? {
+        let format = CVPixelBufferGetPixelFormatType(picture)
+        guard format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { return nil }
+        CVPixelBufferLockBaseAddress(picture, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(picture, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(picture, 0)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let W = CVPixelBufferGetWidthOfPlane(picture, 0), H = CVPixelBufferGetHeightOfPlane(picture, 0)
+        let row = CVPixelBufferGetBytesPerRowOfPlane(picture, 0)
+        let xs = (0..<w * 3).map { ($0 * 2 + 1) * W / (w * 6) }
+        var out = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            let r = (0..<3).map { base + ((y * 3 + $0) * 2 + 1) * H / (h * 6) * row }
+            let (r0, r1, r2) = (r[0], r[1], r[2])
+            for x in 0..<w {
+                var sum = 0
+                for i in x * 3..<x * 3 + 3 { sum += Int(r0[xs[i]]) + Int(r1[xs[i]]) + Int(r2[xs[i]]) }
+                out[y * w + x] = UInt8(sum / 9)
+            }
+        }
+        return out
     }
 
     /// How much of the picture the person fills, 0 ... 1.
@@ -132,7 +176,18 @@ final class PortraitBlur {
         lens.softness = 1
         // Dividing by the blurred cover fills the hole with background only.
         let filled = lens.outputImage?.unpremultiplyingAlpha().settingAlphaOne(in: smallExtent).cropped(to: smallExtent)
-        let background = filled?.clampedToExtent()
+        // A small gap, as between two fingers, has no background close by, and would turn black.
+        // There the simply blurred picture is used.
+        let known = CIFilter.colorMatrix() // red = 6 x cover
+        known.inputImage = lens.outputImage
+        known.rVector = CIVector(x: 0, y: 0, z: 0, w: 6)
+        known.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        known.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        let gap = CIFilter.blendWithRedMask()
+        gap.inputImage = filled
+        gap.backgroundImage = small.clampedToExtent().applyingGaussianBlur(sigma: 8).cropped(to: smallExtent)
+        gap.maskImage = known.outputImage?.applyingFilter("CIColorClamp").cropped(to: smallExtent)
+        let background = gap.outputImage?.cropped(to: smallExtent).clampedToExtent()
             .transformed(by: CGAffineTransform(scaleX: 1 / k, y: 1 / k)).cropped(to: size)
         let mix = CIFilter.blendWithRedMask()
         mix.inputImage = image
@@ -142,12 +197,16 @@ final class PortraitBlur {
     }
 
     private func newBuffer(like source: CVPixelBuffer) -> CVPixelBuffer? {
-        let size = CGSize(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source))
+        Self.buffer(from: &pool, CGSize(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source)), &poolSize,
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+    }
+
+    private static func buffer(from pool: inout CVPixelBufferPool?, _ size: CGSize, _ poolSize: inout CGSize, _ format: OSType) -> CVPixelBuffer? {
         if pool == nil || size != poolSize {
             poolSize = size
             pool = nil
             CVPixelBufferPoolCreate(nil, nil, [
-                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferPixelFormatTypeKey: format,
                 kCVPixelBufferWidthKey: Int(size.width), kCVPixelBufferHeightKey: Int(size.height),
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
                 kCVPixelBufferMetalCompatibilityKey: true,

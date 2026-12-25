@@ -26,12 +26,12 @@ final class ScriptInbox: ObservableObject {
     @Published var status = ""
 
     var key: String { UserDefaults.standard.string(forKey: "inboxKey") ?? "" }
-    var needsKey: Bool { key.isEmpty || status == "Wrong inbox key" }
+    var needsKey: Bool { scripts.isEmpty && (key.isEmpty || status == "Wrong inbox key") }
 
     /// Saves a key from the clipboard and loads the inbox.
     @MainActor func pasteKey() async {
         let k = (UIPasteboard.general.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard k.count >= 16, k.count <= 128, !k.contains(" ") else { status = "Copy the inbox key first"; return }
+        guard k.count >= 16, k.count <= 128, !k.contains(" ") else { status = "Copy your inbox key, then tap again."; return }
         UserDefaults.standard.set(k, forKey: "inboxKey")
         status = ""
         await refresh()
@@ -59,7 +59,7 @@ final class ScriptInbox: ObservableObject {
     }
 
     @MainActor func refresh() async {
-        guard !key.isEmpty else { status = "Paste the inbox key once to receive scripts"; return }
+        guard !key.isEmpty else { return }
         var req = URLRequest(url: Self.endpoint, timeoutInterval: 15)
         req.setValue(key, forHTTPHeaderField: "x-prompter-key")
         do {

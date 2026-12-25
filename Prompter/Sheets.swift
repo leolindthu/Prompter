@@ -6,7 +6,9 @@ struct ScriptSheet: View {
     @Binding var script: String
     @ObservedObject var inbox: ScriptInbox
     @State var page: ContentView.Sheet
-    @State private var newSince = 0 // scripts above this id show a blue dot
+    @State private var newSince = 0 // scripts above this id show a yellow dot
+    @State private var undo: String? // the script before Paste or Clear
+    @State private var placed = ""   // what Paste or Clear put there
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -28,13 +30,18 @@ struct ScriptSheet: View {
                 await inbox.refresh()
                 if page == .inbox { inbox.markAllSeen() }
             }
+            .onChange(of: script) { if script != placed { undo = nil } } // typed since then: nothing to undo
             .onChange(of: page) { if page == .inbox { inbox.markAllSeen() } }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     if page == .script {
-                        Button("Paste") { if let s = UIPasteboard.general.string { script = s } }
-                        Button("Clear", role: .destructive) { script = "" }.disabled(script.isEmpty)
+                        Button("Paste") { if let s = UIPasteboard.general.string { replace(with: s) } }
+                        if let undo {
+                            Button("Undo") { script = undo; self.undo = nil }
+                        } else {
+                            Button("Clear") { replace(with: "") }.disabled(script.isEmpty)
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() }
@@ -42,13 +49,20 @@ struct ScriptSheet: View {
         }
     }
 
+    private func replace(with text: String) {
+        guard text != script else { return }
+        undo = script
+        placed = text
+        script = text
+    }
+
     /// Newest first. Tap to load, swipe to delete.
     private var inboxList: some View {
         List {
             if inbox.needsKey {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(inbox.status).foregroundStyle(.secondary)
-                    Button("Paste inbox key") { Task { await inbox.pasteKey() } }.bold()
+                    Button("Connect inbox") { Task { await inbox.pasteKey() } }.bold().foregroundStyle(.yellow)
+                    if !inbox.status.isEmpty { Text(inbox.status).font(.subheadline).foregroundStyle(.secondary) }
                 }
             } else if inbox.scripts.isEmpty {
                 Text(inbox.status.isEmpty ? "No scripts yet. Ask Claude to send one to Prompter." : inbox.status)
@@ -57,12 +71,12 @@ struct ScriptSheet: View {
             ForEach(inbox.scripts) { item in
                 Button { script = item.text; dismiss() } label: {
                     HStack(alignment: .top, spacing: 10) {
-                        Circle().fill(item.id > newSince ? Color.blue : .clear).frame(width: 8, height: 8).padding(.top, 7)
+                        Circle().fill(item.id > newSince ? Color.yellow : .clear).frame(width: 8, height: 8).padding(.top, 7)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.title).font(.headline).lineLimit(1)
                             Text(item.text.replacingOccurrences(of: "\n", with: " "))
                                 .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                            Text(item.dateText).font(.caption).foregroundStyle(.tertiary)
+                            Text(item.dateText).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
                         if item.text == script { Image(systemName: "checkmark").foregroundStyle(.yellow) }
@@ -95,28 +109,30 @@ struct SettingsSheet: View {
                         Slider(value: Binding(get: { 110 - sideMargin }, set: { sideMargin = 110 - $0 }), in: 0...96).frame(width: 210)
                     }
                 }
-                Section {
-                    Picker("Blur", selection: $camera.blurKind) {
-                        Text("Standard").tag(Camera.BlurKind.everywhere)
-                        Text("Apple Cinematic").tag(Camera.BlurKind.apple)
+                Section("Picture") {
+                    if camera.hasAppleBlur {
+                        Picker("Blur", selection: $camera.blurKind) {
+                            Text("Standard").tag(Camera.BlurKind.everywhere)
+                            Text("Apple Cinematic").tag(Camera.BlurKind.apple)
+                        }
                     }
                     Toggle("Stabilization", isOn: $camera.stabilize)
-                } header: { Text("Picture") } footer: {
-                    Text("Standard works with every camera and zoom. Apple Cinematic needs iOS 26, iPhone 13 or newer and good light; tap a person to keep the focus there.")
                 }
                 Section {
                     if FileManager.default.fileExists(atPath: Log.url.path) {
-                        ShareLink("Send the notes of the last take", item: Log.url)
+                        ShareLink("Send a problem report", item: Log.url)
                     }
                 } footer: {
-                    Text("Build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"). If something goes wrong, send these notes to Claude.")
+                    Text("Version \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?")")
                 }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.bold() } }
         }
+        .tint(.yellow)
         .presentationDetents([.medium, .large])
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
     }
 }
 
@@ -124,6 +140,7 @@ struct SettingsSheet: View {
 struct TakeSheet: View {
     let url: URL
     @State private var player: AVPlayer?
+    @State private var length = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -132,7 +149,11 @@ struct TakeSheet: View {
                 .ignoresSafeArea(edges: .bottom)
                 .onAppear { player = AVPlayer(url: url); player?.play() }
                 .onDisappear { player?.pause() }
-                .navigationTitle("Last take")
+                .task {
+                    let s = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
+                    length = Duration.seconds(s).formatted(.time(pattern: .minuteSecond))
+                }
+                .navigationTitle(length.isEmpty ? "Last take" : "\(length), saved \(Camera.isInPhotos(url) ? "to Photos" : "in the app")")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { ShareLink(item: url) }

@@ -1,5 +1,6 @@
 // Runs the app's blur over a video file on a Mac: blurtool in.mp4 out-folder [strength] [frames]
-// Writes blurred.mov, plain.mov (same frames, same encoder, no blur) and mask.raw (width, height, count as Int32, then one byte per pixel).
+// Writes blurred.mov, plain.mov (same frames, same encoder, no blur), mask.raw (width, height, count as Int32, then one byte per pixel)
+// and found.raw: the same before the steady filter.
 import AVFoundation
 import CoreImage
 
@@ -34,18 +35,23 @@ func movie(_ name: String) throws -> (AVAssetWriter, AVAssetWriterInput) {
     return (writer, input)
 }
 let blurred = try movie("blurred.mov"), plain = try movie("plain.mov")
-var masks = Data(), w = 0, h = 0, n = 0
+var masks = Data(), found = Data(), w = 0, h = 0, n = 0
 while n < limit, let sb = out.copyNextSampleBuffer() {
     guard let done = blur.apply(to: sb) else { print("blur failed at frame \(n): \(blur.problem ?? "no mask")"); exit(1) }
     for (movie, frame) in [(blurred, done), (plain, sb)] {
         while !movie.1.isReadyForMoreMediaData { usleep(1000) }
         movie.1.append(frame)
     }
-    let m = blur.person!
-    CVPixelBufferLockBaseAddress(m, .readOnly)
-    (w, h) = (CVPixelBufferGetWidth(m), CVPixelBufferGetHeight(m))
-    for y in 0..<h { masks.append(CVPixelBufferGetBaseAddress(m)!.assumingMemoryBound(to: UInt8.self) + y * CVPixelBufferGetBytesPerRow(m), count: w) }
-    CVPixelBufferUnlockBaseAddress(m, .readOnly)
+    func bytes(_ m: CVPixelBuffer) -> Data {
+        CVPixelBufferLockBaseAddress(m, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(m, .readOnly) }
+        (w, h) = (CVPixelBufferGetWidth(m), CVPixelBufferGetHeight(m))
+        var d = Data()
+        for y in 0..<h { d.append(CVPixelBufferGetBaseAddress(m)!.assumingMemoryBound(to: UInt8.self) + y * CVPixelBufferGetBytesPerRow(m), count: w) }
+        return d
+    }
+    masks.append(bytes(blur.person!))
+    found.append(bytes(blur.found!))
     n += 1
 }
 for movie in [blurred, plain] {
@@ -55,5 +61,6 @@ for movie in [blurred, plain] {
 var head = Data()
 for v in [w, h, n] { withUnsafeBytes(of: Int32(v)) { head.append(contentsOf: $0) } }
 try (head + masks).write(to: folder.appendingPathComponent("mask.raw"))
+try (head + found).write(to: folder.appendingPathComponent("found.raw"))
 print(String(format: "%d frames, mask %dx%d, %.1f ms per frame", n, w, h, blur.averageMilliseconds))
 

@@ -1,7 +1,7 @@
 name: Blur
 on:
   push:
-    paths: [Prompter/PortraitBlur.swift, bench/blur/**, tests/blur_score.py, .github/workflows/blur.yml]
+    paths: [Prompter/PortraitBlur.swift, Prompter/SteadyMask.swift, bench/blur/**, tests/blur_score.py, .github/workflows/blur.yml]
 concurrency:
   group: blur-${{ github.ref }}
   cancel-in-progress: true
@@ -17,10 +17,10 @@ jobs:
         run: |
           X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"
           python3 -m venv v && v/bin/pip install -q opencv-python-headless numpy &
-          swiftc -O -swift-version 5 bench/blur/main.swift Prompter/PortraitBlur.swift -o blurtool
+          swiftc -O -swift-version 5 bench/blur/main.swift Prompter/PortraitBlur.swift Prompter/SteadyMask.swift -o blurtool
           wait
           code=0
-          for id in 41272 41291; do
+          for id in 42323 41272 41291; do
             mkdir -p out/$id
             curl -fsSL --retry 4 -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4
             ./blurtool $id.mp4 out/$id 0.6 150
