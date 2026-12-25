@@ -34,7 +34,7 @@ enum TestRun {
             SentScript(id: 2, title: "Three mistakes in a personal statement", text: "Most people start with a quote. Do not.", created_at: "2026-12-23T18:05:00+00:00"),
         ]
         if let v = file("-video") { Task.detached { await playVideo(v, into: camera) } }
-        camera.speech.load()
+        Task { await camera.getSpeechModel() }
         try? await Task.sleep(for: .seconds(2))
         if let s = value("-open"), let sheet = ContentView.Sheet(rawValue: s) { open(sheet) }
         guard CommandLine.arguments.contains("-record") else { return }
@@ -70,25 +70,35 @@ enum TestRun {
     /// Plays the file again and again at its own speed.
     private static func playVideo(_ url: URL, into camera: Camera) async {
         let asset = AVURLAsset(url: url)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return }
         while true {
-            guard let reader = try? AVAssetReader(asset: asset) else { return }
-            let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]])
-            reader.add(out)
-            reader.startReading()
-            let start = CMClockGetTime(CMClockGetHostTimeClock())
-            while let frame = out.copyNextSampleBuffer() {
-                let due = start + frame.presentationTimeStamp
-                let wait = (due - CMClockGetTime(CMClockGetHostTimeClock())).seconds
-                if wait < -0.1 { continue } // late: a camera would drop it too
-                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-                var timing = CMSampleTimingInfo(duration: frame.duration, presentationTimeStamp: due, decodeTimeStamp: .invalid)
-                var copy: CMSampleBuffer?
-                CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: frame, sampleTimingEntryCount: 1,
-                                                      sampleTimingArray: &timing, sampleBufferOut: &copy)
-                if let copy { camera.onCaptureQueue { camera.capture(video: copy) } }
+            do {
+                guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw CocoaError(.fileReadUnknown) }
+                let reader = try AVAssetReader(asset: asset)
+                let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]])
+                reader.add(out)
+                guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
+                var start = CMClockGetTime(CMClockGetHostTimeClock())
+                var frames = 0
+                while let frame = out.copyNextSampleBuffer() {
+                    let wait = (start + frame.presentationTimeStamp - CMClockGetTime(CMClockGetHostTimeClock())).seconds
+                    // A slow Mac: the film plays slower. A camera, too, always gives the newest frame.
+                    if wait < -0.1 { start = start + CMTime(seconds: -wait, preferredTimescale: 90_000) }
+                    if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                    var timing = CMSampleTimingInfo(duration: frame.duration, presentationTimeStamp: start + frame.presentationTimeStamp,
+                                                    decodeTimeStamp: .invalid)
+                    var copy: CMSampleBuffer?
+                    CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: frame, sampleTimingEntryCount: 1,
+                                                          sampleTimingArray: &timing, sampleBufferOut: &copy)
+                    if let copy { camera.onCaptureQueue { camera.capture(video: copy) } }
+                    frames += 1
+                }
+                if let e = reader.error { throw e }
+                Log.add("test film: \(frames) frames")
+            } catch {
+                Log.add("test film: \(error)")
+                try? await Task.sleep(for: .seconds(0.5))
             }
         }
     }

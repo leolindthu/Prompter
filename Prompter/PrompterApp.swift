@@ -167,8 +167,9 @@ struct ContentView: View {
                 .frame(maxWidth: 230)
                 .accessibilityLabel("Blur strength")
             }
-            ZStack {
-                HStack(spacing: 22) {
+            HStack(spacing: 10) {
+                micMenu.frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: camera.zoomSteps.count > 3 ? 14 : 22) {
                     ForEach(camera.zoomSteps, id: \.self) { z in
                         let on = abs(camera.zoom - z) < 0.05
                         Button { camera.setZoom(z) } label: {
@@ -179,16 +180,17 @@ struct ContentView: View {
                         }
                     }
                 }
-                HStack {
-                    micMenu
-                    Spacer()
+                .fixedSize()
+                Group {
                     if let since = camera.recordingSince {
                         Text(since, style: .timer).font(.system(size: 17, weight: .bold).monospacedDigit()).foregroundStyle(.red)
+                            .multilineTextAlignment(.trailing)
                     } else {
                         Button { sheet = .settings } label: { Image(systemName: "slider.horizontal.3").font(.system(size: 19, weight: .semibold)) }
                             .accessibilityLabel("Settings")
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
@@ -206,9 +208,9 @@ struct ContentView: View {
                             .frame(width: 3, height: 6 + CGFloat(i) * 2.5)
                     }
                 }
-                Text(camera.micName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(camera.micName).font(.system(size: 12, weight: .semibold)).lineLimit(2)
+                    .multilineTextAlignment(.leading)
                     .foregroundStyle(camera.micIsExternal ? .white : .yellow)
-                    .frame(maxWidth: 74, alignment: .leading)
             }
         }
         .disabled(camera.isRecording)

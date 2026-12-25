@@ -46,6 +46,21 @@ shot script 6 -open script
 shot inbox 6 -open inbox
 shot settings 6 -open settings
 shot take 7 -open take
+
+# First start of the real app file, which has no speech model inside: the app gets it by itself.
+xcrun simctl uninstall booted $APP
+cp -R build/Build/Products/Debug-iphonesimulator/Prompter.app first.app && rm -r first.app/speech
+mkdir -p first && rm -rf first/Prompter.app && mv first.app first/Prompter.app
+xcrun simctl install booted first/Prompter.app
+xcrun simctl privacy booted grant photos-add $APP
+DOCS="$(xcrun simctl get_app_container booted $APP data)/Documents"; mkdir -p "$DOCS"
+cp hard.*.wav 41291.mp4 tests/hard_script.txt "$DOCS/"
+shot firststart 5
+MODEL="$DOCS/../Library/Application Support/speech-160ms"
+for s in $(seq 1 60); do [ -f "$MODEL/encoder.int8.onnx" ] && [ -f "$MODEL/tokens.txt" ] && break; sleep 5; done
+ls -l "$MODEL"; echo "speech model after about $((s * 5)) s"
+sleep 3
+take first -sound hard.stress.wav -record
 sleep 2
 cat ~/Library/Logs/DiagnosticReports/Prompter*.ips > out/crash.txt 2>/dev/null
 xcrun simctl spawn booted log show --last 10m --style compact --predicate 'process == "Prompter" AND messageType == error' 2>/dev/null | tail -200 > out/system.log

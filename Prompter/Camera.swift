@@ -106,7 +106,7 @@ final class Camera: NSObject, ObservableObject {
     }
 
     /// First start only: gets the speech model. The camera works meanwhile. Goes on by itself when the internet comes back.
-    @MainActor private func getSpeechModel() async {
+    @MainActor func getSpeechModel() async {
         let isFirst = SpeechModel.folder == nil
         while SpeechModel.folder == nil {
             do {

@@ -1,6 +1,7 @@
 """Score a speech test log: for each spoken line, did the prompter reach the end of
 its script line within 3 s after the line was spoken?
-score.py result.txt timing.json lines-needed"""
+score.py result.txt timing.json lines-needed [take]
+With "take" the run must also have saved a video file."""
 import json, re, sys
 log = open(sys.argv[1]).read()
 script = open("tests/hard_script.txt").read()
@@ -21,4 +22,7 @@ for (lang, text, target), end in zip(spoken, ends):
     print(f"{'OK ' if good else 'MISS'} line {target:2d} ({lang}) reached {lag}")
 final = track[-1][1] if track else 0
 print(f"SCORE {ok}/{len(spoken)} lines on time; mean lag {sum(lags)/len(lags):.2f}s; final position {final}/{line_end[max(line_end)]}")
-sys.exit(0 if ok >= int(sys.argv[3]) else 1)
+saved = re.search(r"^take (.*)", log, re.M)
+print("TAKE", saved.group(1) if saved else "missing")
+need_take = sys.argv[4:] == ["take"]
+sys.exit(0 if ok >= int(sys.argv[3]) and (not need_take or "take last-" in log) else 1)

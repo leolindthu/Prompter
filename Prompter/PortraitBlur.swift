@@ -18,12 +18,17 @@ final class PortraitBlur {
         let r = VNGeneratePersonSegmentationRequest()
         r.qualityLevel = .balanced
         r.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        #if targetEnvironment(simulator)
+        r.usesCPUOnly = true // else the simulator gives an empty mask
+        #endif
         return r
     }()
     private let handler = VNSequenceRequestHandler()
     private let context = CIContext(options: [.cacheIntermediates: false, .name: "PortraitBlur"])
     private var pool: CVPixelBufferPool?
     private var poolSize = CGSize.zero
+    /// 0 = nobody in the picture, 1 = somebody. Moves slowly, so the blur fades in and out.
+    private var presence = 1.0
     private(set) var problem: String?
     private(set) var person: CVPixelBuffer? // the last mask, for the test tool
 
@@ -46,8 +51,21 @@ final class PortraitBlur {
         do { try handler.perform([request], on: source) } catch { problem = error.localizedDescription; return nil }
         guard let mask = request.results?.first?.pixelBuffer, let target = newBuffer(like: source) else { return nil }
         person = mask
+        let somebody = Self.cover(mask) > 0.01
+        if presence == (somebody ? 0 : 1) { Log.add(somebody ? "blur: person is back" : "blur: nobody in the picture") }
+        presence = min(1, max(0, presence + (somebody ? 0.08 : -0.08)))
         let image = CIImage(cvPixelBuffer: source)
-        let result = Self.compose(image, mask: CIImage(cvPixelBuffer: mask, options: [.colorSpace: NSNull()]), strength: strength)
+        var result = image
+        if presence > 0 {
+            result = Self.compose(image, mask: CIImage(cvPixelBuffer: mask, options: [.colorSpace: NSNull()]), strength: strength)
+        }
+        if presence > 0, presence < 1 { // nobody there: a picture that is only blur helps nobody
+            let fade = CIFilter.dissolveTransition()
+            fade.inputImage = image
+            fade.targetImage = result
+            fade.time = Float(presence)
+            result = (fade.outputImage ?? result).cropped(to: image.extent)
+        }
         CVBufferPropagateAttachments(source, target)
         context.render(result, to: target, bounds: image.extent, colorSpace: image.colorSpace)
         let ms = (CACurrentMediaTime() - t) * 1000
@@ -59,6 +77,19 @@ final class PortraitBlur {
             Log.add("blur: lighter person search")
         }
         return target
+    }
+
+    /// How much of the picture the person fills, 0 ... 1.
+    static func cover(_ mask: CVPixelBuffer) -> Double {
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask)?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+        let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask), row = CVPixelBufferGetBytesPerRow(mask)
+        var sum = 0, count = 0
+        for y in stride(from: 0, to: h, by: 4) {
+            for x in stride(from: 0, to: w, by: 4) { sum += Int(base[y * row + x]); count += 1 }
+        }
+        return Double(sum) / Double(max(1, count) * 255)
     }
 
     /// Person sharp, background as through a wide lens.

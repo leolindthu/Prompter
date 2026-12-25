@@ -1,7 +1,7 @@
 name: Prompter
 on:
   push:
-    paths-ignore: [bench/**, tests/blur_score.py, .github/workflows/blur.yml, '**.md', .github/workflows/probe.yml]
+    paths-ignore: [bench/**, tests/blur_score.py, .github/workflows/blur.yml, '**.md']
   workflow_dispatch:
 concurrency:
   group: ${{ github.ref }}
@@ -47,8 +47,10 @@ jobs:
       - name: Real takes in the simulator
         run: |
           bash tests/simulator.sh "$SIM"
-          python3 tests/score.py out/clean.txt hard_timing.clean.json 12
+          python3 tests/score.py out/clean.txt hard_timing.clean.json 12 take
           python3 tests/score.py out/stress.txt hard_timing.stress.json 11
+          python3 tests/score.py out/first.txt hard_timing.stress.json 11
+          grep -h "test film\|blur" out/*.log | sort | uniq -c | head
           [ -s out/crash.txt ] && { cat out/crash.txt; exit 1; } || echo "no crash reports"
       - uses: actions/upload-artifact@v4
         if: always()
