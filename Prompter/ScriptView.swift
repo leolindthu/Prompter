@@ -127,7 +127,9 @@ final class ScriptScroller: UIView, UITextViewDelegate {
     }
 
     private func dim() {
-        let end = position > 0 && position <= tokens.count ? min(tokens[position - 1].range.upperBound, text.textStorage.length) : 0
+        let length = text.textStorage.length
+        let end = position < 1 || position > tokens.count ? 0
+            : position == tokens.count ? length : min(tokens[position - 1].range.upperBound, length) // all read: the last full stop too
         guard end != dimmed else { return }
         let changed = NSRange(location: min(end, dimmed), length: abs(end - dimmed))
         text.textStorage.addAttribute(.foregroundColor, value: end > dimmed ? UIColor.white.withAlphaComponent(0.42) : .white, range: changed)

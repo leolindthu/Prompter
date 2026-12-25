@@ -1,8 +1,10 @@
-// Runs the app's blur over a video file on a Mac: blurtool in.mp4 out-folder [strength] [frames]
+// Runs the app's blur over a video file on a Mac: blurtool in.mp4 out-folder [strength] [frames] [Matte.mlmodelc]
+// Without the model file it tests the lighter way, Apple's own person search.
 // Writes blurred.mov, plain.mov (same frames, same encoder, no blur), mask.raw (width, height, count as Int32, then one byte per pixel)
 // and found.raw: the same before the steady filter.
 import AVFoundation
 import CoreImage
+import CoreML
 
 enum Log { static func add(_ s: String) { print(s) } }
 
@@ -13,6 +15,7 @@ let blur = PortraitBlur()
 blur.mayUseLighterSearch = false
 blur.strength = a.count > 3 ? Double(a[3])! : 0.6
 let limit = a.count > 4 ? Int(a[4])! : 150
+if a.count > 5 { blur.matte = PersonMatte(try MLModel(contentsOf: URL(fileURLWithPath: a[5])))! }
 
 let track = try await source.loadTracks(withMediaType: .video)[0]
 let size = try await track.load(.naturalSize)

@@ -66,9 +66,10 @@ struct ContentView: View {
                     overPicture
                         .padding(.horizontal, 20)
                         .padding(.bottom, 12)
-                        .background(alignment: .bottom) { // so the white signs also show on a white shirt
-                            LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 120).allowsHitTesting(false)
+                        .background { // so the white signs also show on a white shirt
+                            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.45), location: 0.45),
+                                                   .init(color: .black.opacity(0.6), location: 1)], startPoint: .top, endPoint: .bottom)
+                                .padding(.top, -60).allowsHitTesting(false)
                         }
                     controls
                         .padding(.horizontal, 26)
@@ -161,6 +162,7 @@ struct ContentView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "camera.aperture").font(.footnote)
                     Slider(value: $camera.blurStrength, in: 0...1).tint(.yellow)
+                        .background { Capsule().fill(.white.opacity(0.4)).frame(height: 4) }
                 }
                 .frame(maxWidth: 230)
                 .accessibilityLabel("Blur strength")
@@ -212,7 +214,8 @@ struct ContentView: View {
                             .frame(width: 3, height: 6 + CGFloat(i) * 2.5)
                     }
                 }
-                Text(camera.micName).font(.system(size: 12, weight: .semibold)).lineLimit(2)
+                Text(camera.micName).font(.system(size: 12, weight: .semibold))
+                    .lineLimit(camera.micName.count > 14 ? 2 : 1).minimumScaleFactor(0.8)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(camera.micIsExternal ? .white : .yellow)
             }

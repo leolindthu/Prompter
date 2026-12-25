@@ -1,9 +1,10 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import CoreML
 import XCTest
 @testable import Prompter
 
-/// The simulator cannot search for people, so the mask is drawn here. The search itself is tested on a Mac (bench/blur).
+/// The masks are drawn here. How well the search finds people is tested on a Mac with films (bench/blur).
 final class BlurTests: XCTestCase {
     /// How much neighbouring points differ in a square: high when sharp, near 0 when blurred.
     private func detail(_ image: CIImage, _ square: CGRect) -> Double {
@@ -44,6 +45,18 @@ final class BlurTests: XCTestCase {
         var before = px
         CIContext().render(picture, toBitmap: &before, rowBytes: 240, bounds: CGRect(x: 510, y: 820, width: 60, height: 1), format: .RGBA8, colorSpace: nil)
         for i in 0..<60 { XCTAssertEqual(Int(px[i * 4]), Int(before[i * 4]), accuracy: 6) }
+    }
+
+    /// The person search is in the app, runs, and finds nobody in an empty picture.
+    func testVideoSearch() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "Matte", withExtension: "mlmodelc"))
+        let matte = try XCTUnwrap(PersonMatte(MLModel(contentsOf: url)))
+        let wall = CIImage(color: CIColor(red: 0.5, green: 0.55, blue: 0.6)).cropped(to: CGRect(x: 0, y: 0, width: 1080, height: 1920))
+        for _ in 0..<3 {
+            let mask = try XCTUnwrap(matte.find(in: wall, CIContext()))
+            XCTAssertEqual(CVPixelBufferGetWidth(mask), 540)
+            XCTAssertLessThan(PortraitBlur.cover(mask), 0.05)
+        }
     }
 
     /// One odd mask changes nothing while the picture stands still. A picture that changes counts at once.

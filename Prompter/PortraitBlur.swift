@@ -1,18 +1,30 @@
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import CoreML
 import QuartzCore
 import Vision
 
 /// Blurs what is behind the person, in every frame. Works with any camera, zoom and light,
 /// because it looks for the person in the picture and needs no depth data.
+/// PersonMatte does the search. Apple's own search does it while that loads, and on a phone where it is too slow.
 /// Use it from one queue.
 final class PortraitBlur {
     /// 0 = a little, 1 = strong.
     var strength = 0.6
     private(set) var averageMilliseconds = 0.0
-    /// Off in the test tool, where the Mac is slower than a phone.
+    /// Off in the tests, where the Mac is slower than a phone.
+    #if targetEnvironment(simulator)
+    var mayUseLighterSearch = false
+    #else
     var mayUseLighterSearch = true
+    #endif
+    var matte: PersonMatte?
+    private var asked = false
+    private let door = NSLock()
+    private var loaded: PersonMatte?
+    private var frames = 0
+    private var lastTime = CMTime.invalid
 
     private let request: VNGeneratePersonSegmentationRequest = {
         let r = VNGeneratePersonSegmentationRequest()
@@ -38,6 +50,9 @@ final class PortraitBlur {
 
     /// The same frame with a blurred background, or nil when the person search fails.
     func apply(to sb: CMSampleBuffer) -> CMSampleBuffer? {
+        let time = sb.presentationTimeStamp
+        if lastTime.isValid, abs((time - lastTime).seconds) > 0.3 { matte?.forget() } // another camera, or a break
+        lastTime = time
         guard let source = sb.imageBuffer, let blurred = render(source) else { return nil }
         var info = CMSampleTimingInfo()
         CMSampleBufferGetSampleTimingInfo(sb, at: 0, timingInfoOut: &info)
@@ -51,10 +66,10 @@ final class PortraitBlur {
     }
 
     func render(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+        loadMatte()
         let t = CACurrentMediaTime()
-        do { try handler.perform([request], on: source) } catch { problem = error.localizedDescription; return nil }
-        guard let raw = request.results?.first?.pixelBuffer, let target = newBuffer(like: source) else { return nil }
-        let mask = calm(raw, source) ?? raw
+        let image = CIImage(cvPixelBuffer: source)
+        guard let (raw, mask) = search(source, image), let target = newBuffer(like: source) else { return nil }
         found = raw
         person = mask
         let somebody = Self.cover(raw) > 0.01
@@ -62,10 +77,9 @@ final class PortraitBlur {
         if before == (somebody ? 0 : 1) || presence == nil { Log.add(somebody ? "blur: person found" : "blur: nobody in the picture") }
         let presence = min(1, max(0, before + (somebody ? 0.08 : -0.08)))
         self.presence = presence
-        let image = CIImage(cvPixelBuffer: source)
         var result = image
         if presence > 0 {
-            result = Self.compose(image, mask: CIImage(cvPixelBuffer: mask, options: [.colorSpace: NSNull()]), strength: strength)
+            result = Self.compose(image, mask: CIImage(cvPixelBuffer: mask, options: [.colorSpace: NSNull()]), fine: matte != nil, strength: strength)
         }
         if presence > 0, presence < 1 { // nobody there: a picture that is only blur helps nobody
             let fade = CIFilter.dissolveTransition()
@@ -76,15 +90,57 @@ final class PortraitBlur {
         }
         CVBufferPropagateAttachments(source, target)
         context.render(result, to: target, bounds: image.extent, colorSpace: image.colorSpace)
-        let ms = (CACurrentMediaTime() - t) * 1000
-        averageMilliseconds = averageMilliseconds == 0 ? ms : averageMilliseconds * 0.95 + ms * 0.05
-        // A hot or older phone: use the lighter search before frames get lost.
-        if mayUseLighterSearch, averageMilliseconds > 27, request.qualityLevel == .balanced {
-            request.qualityLevel = .fast
-            averageMilliseconds = 0
-            Log.add("blur: lighter person search")
-        }
+        watch((CACurrentMediaTime() - t) * 1000)
         return target
+    }
+
+    private func search(_ source: CVPixelBuffer, _ image: CIImage) -> (CVPixelBuffer, CVPixelBuffer)? {
+        if let matte {
+            do {
+                if let mask = try matte.find(in: image, context) { return (mask, mask) }
+                Log.add("blur: the search gave no mask")
+            } catch { Log.add("blur: the search failed, \(error.localizedDescription)") }
+            self.matte = nil
+        }
+        do { try handler.perform([request], on: source) } catch { problem = error.localizedDescription; return nil }
+        guard let raw = request.results?.first?.pixelBuffer else { return nil }
+        return (raw, calm(raw, source) ?? raw)
+    }
+
+    /// Loads the good search once, when the blur is first used. The first time on a phone this takes some seconds.
+    private func loadMatte() {
+        door.lock()
+        if let new = loaded { matte = new; loaded = nil; frames = 0; Log.add("blur: video search on") }
+        door.unlock()
+        guard !asked, matte == nil else { return }
+        asked = true
+        guard let url = Bundle.main.url(forResource: "Matte", withExtension: "mlmodelc") else { return }
+        MLModel.load(contentsOf: url, configuration: MLModelConfiguration()) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let model):
+                self.door.lock()
+                self.loaded = PersonMatte(model)
+                self.door.unlock()
+            case .failure(let error): Log.add("blur: video search does not load, \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// A hot or older phone: use a lighter search before frames get lost. The first frames do not count,
+    /// because the phone still gets the search ready then.
+    private func watch(_ ms: Double) {
+        frames += 1
+        guard frames > 15 else { return }
+        averageMilliseconds = frames == 16 ? ms : averageMilliseconds * 0.95 + ms * 0.05
+        guard mayUseLighterSearch, frames > 75, averageMilliseconds > 27 else { return }
+        if matte != nil {
+            matte = nil
+        } else if request.qualityLevel == .balanced {
+            request.qualityLevel = .fast
+        } else { return }
+        Log.add(String(format: "blur: lighter person search, %.1f ms was too slow", averageMilliseconds))
+        frames = 0
     }
 
     /// The mask without flicker, in a buffer of its own.
@@ -138,20 +194,28 @@ final class PortraitBlur {
         return Double(sum) / Double(max(1, count) * 255)
     }
 
-    /// Person sharp, background as through a wide lens.
-    static func compose(_ image: CIImage, mask: CIImage, strength: Double) -> CIImage {
+    /// Person sharp, background as through a wide lens. A fine mask comes from PersonMatte and shows single hairs.
+    static func compose(_ image: CIImage, mask: CIImage, fine: Bool = false, strength: Double) -> CIImage {
         let size = image.extent
-        // The mask has 512 points on its long side. This brings it to full size along the edges
-        // of the picture, so single hairs stay and the outline has no steps.
-        let fine = CIFilter.edgePreserveUpsample()
-        fine.inputImage = image
-        fine.smallImage = mask
-        fine.spatialSigma = 3
-        fine.lumaSigma = 0.15
-        let clear = CIFilter.colorMatrix() // 0.25 ... 0.95 becomes 0 ... 1: no grey veil, and no rim of sharp background
-        clear.inputImage = fine.outputImage
-        clear.rVector = CIVector(x: 1 / 0.7, y: 0, z: 0, w: 0)
-        clear.biasVector = CIVector(x: -0.25 / 0.7, y: 0, z: 0, w: 0)
+        let full: CIImage?
+        if fine {
+            full = mask.clampedToExtent().transformed(by: CGAffineTransform(scaleX: size.width / mask.extent.width, y: size.height / mask.extent.height))
+        } else {
+            // Apple's mask has 512 points on its long side. This brings it to full size along the edges
+            // of the picture, so single hairs stay and the outline has no steps.
+            let up = CIFilter.edgePreserveUpsample()
+            up.inputImage = image
+            up.smallImage = mask
+            up.spatialSigma = 3
+            up.lumaSigma = 0.15
+            full = up.outputImage
+        }
+        // 0.25 ... 0.95 (0.15 ... 0.95) becomes 0 ... 1: no grey veil, and no rim of sharp background
+        let low = fine ? 0.15 : 0.25
+        let clear = CIFilter.colorMatrix()
+        clear.inputImage = full
+        clear.rVector = CIVector(x: 1 / (0.95 - low), y: 0, z: 0, w: 0)
+        clear.biasVector = CIVector(x: -low / (0.95 - low), y: 0, z: 0, w: 0)
         let person = (clear.outputImage ?? mask).applyingFilter("CIColorClamp").cropped(to: size)
         // Work small: the background has no fine detail afterwards.
         let k = 0.25
