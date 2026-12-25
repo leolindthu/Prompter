@@ -42,7 +42,10 @@ tail -3 out/clean.txt; grep -v heard out/clean.log | tail -12
 take stress -sound hard.stress.wav -record
 shot place 6 -place 150
 shot blur 8 -blur
+rm -f "$DOCS/result.txt"
 shot recording 14 -record -sound hard.clean.wav
+for _ in $(seq 1 100); do [ -f "$DOCS/result.txt" ] && break; sleep 2; done
+cp "$DOCS/result.txt" out/recording.txt; cp "$DOCS/last-take.txt" out/recording.log
 shot script 6 -open script
 shot inbox 6 -open inbox
 shot settings 6 -open settings

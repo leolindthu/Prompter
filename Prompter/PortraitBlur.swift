@@ -148,10 +148,10 @@ final class PortraitBlur {
         fine.smallImage = mask
         fine.spatialSigma = 3
         fine.lumaSigma = 0.15
-        let clear = CIFilter.colorMatrix() // 0.1 ... 0.9 becomes 0 ... 1: no grey veil on either side
+        let clear = CIFilter.colorMatrix() // 0.25 ... 0.95 becomes 0 ... 1: no grey veil, and no rim of sharp background
         clear.inputImage = fine.outputImage
-        clear.rVector = CIVector(x: 1.25, y: 0, z: 0, w: 0)
-        clear.biasVector = CIVector(x: -0.125, y: 0, z: 0, w: 0)
+        clear.rVector = CIVector(x: 1 / 0.7, y: 0, z: 0, w: 0)
+        clear.biasVector = CIVector(x: -0.25 / 0.7, y: 0, z: 0, w: 0)
         let person = (clear.outputImage ?? mask).applyingFilter("CIColorClamp").cropped(to: size)
         // Work small: the background has no fine detail afterwards.
         let k = 0.25

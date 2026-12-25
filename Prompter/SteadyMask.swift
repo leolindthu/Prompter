@@ -10,9 +10,11 @@ final class SteadyMask {
     private let slow: Float = 0.12              // how fast the memory learns in a calm area
     private let calm: Float = 6, changed: Float = 20 // mean difference in brightness, 0 ... 255
     private var w = 0, h = 0                    // small picture
+    private let leave: Float = 0.5              // and when two masks in a row say that nobody is there
+    private var last: [Float] = []              // the mask before, small
     private var memory: [Float] = [], before: [UInt8] = [], padded: [UInt8] = []
     /// The mask may not go below `low` or above `high` for a memory value.
-    private let low = (0...255).map { UInt8(255 * SteadyMask.step(0.4, 0.65, Float($0) / 255)) }
+    private let low = (0...255).map { UInt8(255 * SteadyMask.step(0.5, 0.8, Float($0) / 255)) }
     private let high = (0...255).map { UInt8(255 * SteadyMask.step(0.35, 0.6, Float($0) / 255)) }
 
     private static func step(_ a: Float, _ b: Float, _ x: Float) -> Float {
@@ -33,6 +35,7 @@ final class SteadyMask {
         }
         if first { memory = now } else { learn(now, light) }
         before = light
+        last = now
         let small = memory.map { UInt8(min(255, max(0, $0 * 255))) }
         small.withUnsafeBufferPointer { s in
             low.withUnsafeBufferPointer { low in
@@ -83,7 +86,8 @@ final class SteadyMask {
         } }
         change = Self.soften(change, w, h, 2)
         for i in 0..<w * h {
-            let a = slow + (1 - slow) * min(1, max(0, (change[i] - calm) / (changed - calm)))
+            var a = slow + (1 - slow) * min(1, max(0, (change[i] - calm) / (changed - calm)))
+            if now[i] < 0.5, last[i] < 0.5 { a = max(a, leave) }
             memory[i] = moved[i] + a * (now[i] - moved[i])
         }
     }
