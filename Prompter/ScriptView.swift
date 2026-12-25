@@ -67,6 +67,9 @@ final class ScriptScroller: UIView, UITextViewDelegate {
         link?.invalidate()
         link = nil
         guard window != nil else { return }
+        #if targetEnvironment(simulator)
+        Self.onScreen = self
+        #endif
         let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
         l.add(to: .main, forMode: .common)
         link = l
@@ -86,7 +89,8 @@ final class ScriptScroller: UIView, UITextViewDelegate {
     }
 
     func show(script: String, tokens: [Token], fontSize: Double, sideMargin: Double, topInset: Double) {
-        let new = script != self.script || fontSize != self.fontSize || sideMargin != self.sideMargin || topInset != self.topInset
+        // At the start, and when the script changes, the words come a moment after the text.
+        let new = script != self.script || tokens != self.tokens || fontSize != self.fontSize || sideMargin != self.sideMargin || topInset != self.topInset
         guard new else { return }
         self.script = script
         self.tokens = tokens
@@ -154,6 +158,20 @@ final class ScriptScroller: UIView, UITextViewDelegate {
         let ease = abs(gap) > lineHeight * 2.5 ? 0.16 : 0.42
         text.contentOffset.y += gap * (1 - exp(-dt / ease))
     }
+
+    #if targetEnvironment(simulator)
+    // MARK: Tests
+
+    /// For the tests: the part of the script that a reader can see right now, without lines cut by the fade.
+    static weak var onScreen: ScriptScroller?
+    var readable: Range<Int> {
+        guard text.textStorage.length > 0 else { return 0..<0 }
+        let lm = text.layoutManager, half = lineHeight / 2
+        let top = text.contentOffset.y - text.textContainerInset.top + topInset + 12 + half
+        let area = CGRect(x: 0, y: top, width: width, height: max(1, bounds.height - 40 - topInset - 12 - 2 * half))
+        return Range(lm.characterRange(forGlyphRange: lm.glyphRange(forBoundingRect: area, in: text.textContainer), actualGlyphRange: nil)) ?? 0..<0
+    }
+    #endif
 
     // MARK: Hands
 

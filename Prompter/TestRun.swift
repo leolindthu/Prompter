@@ -53,9 +53,19 @@ enum TestRun {
         let watch = prompter.$position.sink { p in
             notes.append(String(format: "t=%.2f pos=%d", Date().timeIntervalSince(start), p))
         }
-        if let s = file("-sound") { await playSound(s, into: camera) }
+        // What the reader sees: the first and the last word that stand on the screen.
+        let eyes = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect().sink { _ in
+            guard let r = ScriptScroller.onScreen?.readable else { return }
+            let f = prompter.follower
+            notes.append(String(format: "at=%.2f see=%d-%d", Date().timeIntervalSince(start), f.index(atOffset: r.lowerBound), f.index(atOffset: r.upperBound)))
+        }
+        if let s = file("-sound") {
+            // A thread of its own, like the film: Swift tasks wait up to 40 s here when the Mac is busy.
+            await withCheckedContinuation { done in Thread.detachNewThread { playSound(s, into: camera); done.resume() } }
+        }
         try? await Task.sleep(for: .seconds(3))
         watch.cancel()
+        eyes.cancel()
         toggle()
         for _ in 0..<40 where camera.lastTake == nil { try? await Task.sleep(for: .seconds(0.25)) }
         notes.append("take \(camera.lastTake?.lastPathComponent ?? "none"), notice \(camera.notice)")
@@ -110,7 +120,7 @@ enum TestRun {
     }
 
     /// Plays 16-bit mono sound at its own speed, 20 ms at a time, like a microphone.
-    private static func playSound(_ url: URL, into camera: Camera) async {
+    private static func playSound(_ url: URL, into camera: Camera) {
         guard let f = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true) else { return }
         let rate = f.processingFormat.sampleRate
         let chunk = AVAudioFrameCount(rate / 50)
@@ -121,12 +131,12 @@ enum TestRun {
             let due = start + CMTime(seconds: played / rate, preferredTimescale: 48_000)
             played += Double(b.frameLength)
             let wait = (due - CMClockGetTime(CMClockGetHostTimeClock())).seconds
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if wait > 0 { Thread.sleep(forTimeInterval: wait) }
             var peak: Int16 = 0
             for i in 0..<Int(b.frameLength) { peak = max(peak, abs(max(-32767, b.int16ChannelData![0][i]))) }
             let level = max(0, min(1, (20 * log10(max(1, Float(peak)) / 32768) + 50) / 50))
             if let sb = TakeWriter.sample(b, at: due) { camera.onCaptureQueue { camera.capture(audio: sb) } }
-            if Int(played / Double(chunk)) % 5 == 0 { await MainActor.run { camera.pretend(level: level) } }
+            if Int(played / Double(chunk)) % 5 == 0 { DispatchQueue.main.async { camera.pretend(level: level) } }
         }
     }
 }
