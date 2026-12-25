@@ -45,6 +45,7 @@ jobs:
             || { grep -E 'error:|Undefined|ld: |failed' test.log | sort -u | head -60; exit 1; }
           grep -E "Test Case.*(passed|failed)|Executed" test.log
       - name: Real takes in the simulator
+        if: ${{ !cancelled() }}
         run: |
           bash tests/simulator.sh "$SIM"
           python3 tests/score.py out/clean.txt hard_timing.clean.json 12 take

@@ -149,7 +149,7 @@ final class ScriptScroller: UIView, UITextViewDelegate {
     }
 
     @objc private func tick(_ l: CADisplayLink) {
-        let dt = min(0.1, l.timestamp - lastTick)
+        let dt = l.timestamp - lastTick // the real time: when frames drop, the text still arrives on time
         lastTick = l.timestamp
         guard !handOnText, !text.isDecelerating else { return }
         let gap = target - text.contentOffset.y
