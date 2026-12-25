@@ -53,6 +53,7 @@ final class ScriptScroller: UIView, UITextViewDelegate {
         text.showsVerticalScrollIndicator = false
         text.contentInsetAdjustmentBehavior = .never
         text.textContainer.lineFragmentPadding = 0
+        text.layoutManager.allowsNonContiguousLayout = false // else line places are guesses after a big jump
         text.delegate = self
         text.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
         text.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
@@ -164,6 +165,7 @@ final class ScriptScroller: UIView, UITextViewDelegate {
 
     /// For the tests: the part of the script that a reader can see right now, without lines cut by the fade.
     static weak var onScreen: ScriptScroller?
+    var state: String { "at \(text.contentOffset.y), goes to \(target), text \(text.contentSize), word \(position), \(dimmed) letters grey, last tick \(lastTick)" }
     var readable: Range<Int> {
         guard text.textStorage.length > 0 else { return 0..<0 }
         let lm = text.layoutManager, half = lineHeight / 2

@@ -12,6 +12,7 @@ ends = json.load(open(sys.argv[2]))
 line_end = {int(k): int(n) for k, n in re.findall(r"lineEnd (\d+) (\d+)", log)}
 track = [(float(t), int(p)) for t, p in re.findall(r"t=([\d.]+) pos=(\d+)", log)]
 seen = [(float(t), int(a), int(b)) for t, a, b in re.findall(r"at=([\d.]+) see=(\d+)-(\d+)", log)]
+stops = [round(b[0] - a[0], 1) for a, b in zip(seen, seen[1:]) if b[0] - a[0] > 1]
 ok = shown = 0
 lags = []
 for (lang, text, target), end in zip(spoken, ends):
@@ -27,7 +28,7 @@ for (lang, text, target), end in zip(spoken, ends):
 final = track[-1][1] if track else 0
 print(f"SCORE {ok}/{len(spoken)} lines on time; mean lag {sum(lags)/len(lags):.2f}s; final position {final}/{line_end[max(line_end)]}")
 saved = re.search(r"^take (.*)", log, re.M)
-print(f"SCREEN {shown}/{len(spoken)} lines on the screen when spoken")
+print(f"SCREEN {shown}/{len(spoken)} lines on the screen when spoken; screen stood still for {stops or 'no'} s")
 print("TAKE", saved.group(1) if saved else "missing")
 need_take = sys.argv[4:] == ["take"]
 sys.exit(0 if min(ok, shown) >= int(sys.argv[3]) and (not need_take or "take last-" in log) else 1)

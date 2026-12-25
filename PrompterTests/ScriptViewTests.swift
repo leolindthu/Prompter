@@ -21,7 +21,7 @@ final class ScriptViewTests: XCTestCase {
         view.follow(word)
         RunLoop.main.run(until: Date().addingTimeInterval(3))
         let offset = steps.last!.tokens[word].range.lowerBound
-        XCTAssertTrue(view.readable.contains(offset), "word at \(offset), on the screen: \(view.readable)")
+        XCTAssertTrue(view.readable.contains(offset), "word at \(offset), on the screen: \(view.readable), \(view.state)")
         window.isHidden = true
     }
 
