@@ -22,14 +22,14 @@ cp hard.*.wav film.mov tests/hard_script.txt "$DOCS/"
 take() { # name, arguments
   local name=$1; shift
   rm -f "$DOCS/result.txt"
-  xcrun simctl launch --terminate-running-process booted $APP -test -script hard_script.txt "$@" > /dev/null
+  xcrun simctl launch --terminate-running-process booted $APP -test -scriptfile hard_script.txt "$@" > /dev/null
   for _ in $(seq 1 100); do [ -f "$DOCS/result.txt" ] && break; sleep 2; done
   cp "$DOCS/result.txt" out/$name.txt || echo "no result for $name"
   cp "$DOCS/last-take.txt" out/$name.log
 }
 shot() { # name, seconds, arguments
   local name=$1 wait=$2; shift 2
-  xcrun simctl launch --terminate-running-process booted $APP -test -script hard_script.txt -video film.mov "$@" > /dev/null
+  xcrun simctl launch --terminate-running-process booted $APP -test -scriptfile hard_script.txt -video film.mov "$@" > /dev/null
   sleep $wait; xcrun simctl io booted screenshot out/$name.png 2>/dev/null
   cp "$DOCS/last-take.txt" out/$name.log
 }

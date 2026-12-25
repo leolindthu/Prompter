@@ -5,7 +5,7 @@ import Combine
 /// Runs the real app in the simulator, which has no camera and no microphone: a video file and a
 /// sound file go in where the camera and the microphone go in on a phone. Used by CI.
 /// Files come from the app's Documents folder:
-/// -test -video v.mp4 -sound s.wav -script s.txt [-place 40] [-blur] [-record] [-open script|inbox|settings|take]
+/// -test -video v.mp4 -sound s.wav -scriptfile s.txt [-place 40] [-blur] [-record] [-open script|inbox|settings|take]
 enum TestRun {
     static var isOn: Bool { CommandLine.arguments.contains("-test") }
 
@@ -21,12 +21,11 @@ enum TestRun {
     static func go(camera: Camera, prompter: Prompter, inbox: ScriptInbox, setScript: (String) -> Void,
                    toggle: () -> Void, open: (ContentView.Sheet) -> Void) async {
         var script = ""
-        if let u = file("-script"), let s = try? String(contentsOf: u, encoding: .utf8) {
+        if let u = file("-scriptfile"), let s = try? String(contentsOf: u, encoding: .utf8) {
             script = s
             setScript(s)
             prompter.load(s)
         }
-        if let p = value("-place").flatMap(Int.init) { prompter.jump(toOffset: p) }
         camera.pretend(mic: "DJI Mic Mini", zoomSteps: [0.5, 1, 2, 3])
         camera.blurOn = CommandLine.arguments.contains("-blur")
         inbox.scripts = [
@@ -38,6 +37,7 @@ enum TestRun {
         if let v = file("-video") { Thread.detachNewThread { playVideo(v, into: camera) } }
         Task { await camera.getSpeechModel() }
         try? await Task.sleep(for: .seconds(2))
+        if let p = value("-place").flatMap(Int.init) { prompter.jump(toOffset: p) }
         if let s = value("-open"), let sheet = ContentView.Sheet(rawValue: s) { open(sheet) }
         guard CommandLine.arguments.contains("-record") else {
             try? await Task.sleep(for: .seconds(3))
