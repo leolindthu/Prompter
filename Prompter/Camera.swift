@@ -119,7 +119,7 @@ final class Camera: NSObject, ObservableObject {
                         self.modelPercent = Int(part * 100)
                         let line = "Downloading voice tracking: "
                         guard self.notice.isEmpty || self.notice.hasPrefix(line) || self.notice.hasPrefix("Voice tracking") else { return }
-                        self.say(line + "\(self.modelPercent)%. You can film already.", stay: true)
+                        self.say(line + "\(self.modelPercent)%. You can film now.", stay: true)
                     }
                 }
             } catch {
