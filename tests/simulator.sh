@@ -64,10 +64,7 @@ MODEL="$DOCS/../Library/Application Support/speech-160ms"
 for s in $(seq 1 60); do [ -f "$MODEL/encoder.int8.onnx" ] && [ -f "$MODEL/tokens.txt" ] && break; sleep 5; done
 ls -l "$MODEL"; echo "speech model after about $((s * 5)) s"
 sleep 3
-# Once the app stood still for 10 s in this take. This shows where, if it comes back.
-(sleep 4; sample Prompter 60 20 -file out/first.sample > /dev/null 2>&1) &
 take first -sound hard.stress.wav -record
-wait
 sleep 2
 cat ~/Library/Logs/DiagnosticReports/Prompter*.ips > out/crash.txt 2>/dev/null
 xcrun simctl spawn booted log show --last 10m --style compact --predicate 'process == "Prompter" AND messageType == error' 2>/dev/null | tail -200 > out/system.log

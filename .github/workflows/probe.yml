@@ -1,0 +1,23 @@
+name: Probe
+on:
+  push:
+    paths: [tests/probe.sh, .github/workflows/probe.yml]
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - shell: bash
+        run: |
+          set -o pipefail
+          SIM=$(xcrun simctl list devices available | grep -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//' | sort -V | tail -1)
+          xcodebuild build -project Prompter.xcodeproj -scheme Prompter -configuration Debug -derivedDataPath build \
+            -destination "platform=iOS Simulator,name=$SIM" CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep error: build.log; exit 1; }
+          bash tests/probe.sh "$SIM"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: probe, path: out }

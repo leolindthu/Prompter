@@ -1,7 +1,7 @@
 name: Blur
 on:
   push:
-    paths: [Prompter/**, PrompterTests/**, tests/**, bench/blur/**, .github/workflows/blur.yml]
+    paths: [Prompter/PortraitBlur.swift, Prompter/SteadyMask.swift, bench/blur/**, tests/blur_score.py, .github/workflows/blur.yml]
 concurrency:
   group: blur-${{ github.ref }}
   cancel-in-progress: true
@@ -31,35 +31,4 @@ jobs:
         if: always()
         with:
           name: Prompter-blur
-          path: out
-
-  simulator-intel: # the same job as in build.yml, for hours when no other Mac is free
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/prepare
-      - name: Unit tests
-        run: |
-          set -o pipefail
-          SIM=$(xcrun simctl list devices available | grep -oE 'iPhone [0-9]+ Pro \(' | sed 's/ ($//' | sort -V | tail -1)
-          echo "SIM=$SIM" | tee -a "$GITHUB_ENV"
-          xcodebuild test -project Prompter.xcodeproj -scheme Prompter -derivedDataPath build \
-            -destination "platform=iOS Simulator,name=$SIM" CODE_SIGNING_ALLOWED=NO > test.log 2>&1 \
-            || { grep -E 'error:|Undefined|ld: |failed' test.log | sort -u | head -60; exit 1; }
-          grep -E "Test Case.*(passed|failed)|Executed" test.log
-      - name: Real takes in the simulator
-        if: ${{ !cancelled() }}
-        run: |
-          bash tests/simulator.sh "$SIM"
-          python3 tests/score.py out/clean.txt hard_timing.clean.json 12 take
-          python3 tests/score.py out/stress.txt hard_timing.stress.json 11
-          python3 tests/score.py out/first.txt hard_timing.stress.json 11
-          python3 tests/score.py out/recording.txt hard_timing.clean.json 11
-          grep -h "test film\|blur" out/*.log | sort | uniq -c | head
-          [ -s out/crash.txt ] && { cat out/crash.txt; exit 1; } || echo "no crash reports"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Prompter-simulator-intel
           path: out
