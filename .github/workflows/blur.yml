@@ -1,7 +1,7 @@
 name: Blur
 on:
   push:
-    paths: [Prompter/PortraitBlur.swift, Prompter/PersonMatte.swift, Prompter/Matte.mlpackage/**, Prompter/SteadyMask.swift, bench/blur/**, tests/blur_score.py, .github/workflows/blur.yml]
+    paths: [Prompter/PortraitBlur.swift, Prompter/PersonMatte.swift, Prompter/Crown.swift, Prompter/Matte.mlpackage/**, Prompter/SteadyMask.swift, bench/blur/**, tests/blur_score.py, .github/workflows/blur.yml]
 concurrency:
   group: blur-${{ github.ref }}
   cancel-in-progress: true
@@ -17,7 +17,7 @@ jobs:
         run: |
           X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1); sudo xcode-select -s "$X"
           python3 -m venv v && v/bin/pip install -q opencv-python-headless numpy &
-          swiftc -O -swift-version 5 bench/blur/main.swift Prompter/PortraitBlur.swift Prompter/PersonMatte.swift Prompter/SteadyMask.swift -o blurtool
+          swiftc -O -swift-version 5 bench/blur/main.swift Prompter/PortraitBlur.swift Prompter/PersonMatte.swift Prompter/Crown.swift Prompter/SteadyMask.swift -o blurtool
           cp -R Prompter/Matte.mlpackage Wide.mlpackage # the app films upright; the wide test film needs the same network in another shape
           cp bench/blur/wide.mlmodel Wide.mlpackage/Data/com.apple.CoreML/model.mlmodel
           mkdir m # not next to the tool: there it would load by itself, also in the test of the lighter way
@@ -27,7 +27,7 @@ jobs:
           code=0
           for id in 42323 41272 41291; do
             mkdir -p out/$id
-            curl -fsSL --retry 4 -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4
+            curl -fsSL --retry 6 --retry-all-errors -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4
             ./blurtool $id.mp4 out/$id 0.6 150 $([ $id = 41272 ] && echo m/Wide.mlmodelc || echo m/Matte.mlmodelc)
             v/bin/python tests/blur_score.py $id.mp4 out/$id/blurred.mov out/$id/plain.mov out/$id/mask.raw out/$id/sheet.jpg || code=1
           done

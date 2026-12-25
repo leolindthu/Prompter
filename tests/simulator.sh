@@ -9,7 +9,7 @@ for v in clean stress; do
   python3 tests/make_audio.py "$ZH" Samantha $v
   mv hard.wav hard.$v.wav; mv hard_timing.json hard_timing.$v.json
 done
-for id in 41291; do curl -fsSL --retry 4 -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4; done
+for id in 41291; do curl -fsSL --retry 6 --retry-all-errors -o $id.mp4 https://assets.mixkit.co/videos/$id/$id-1080.mp4; done
 # The simulator's Mac is slow: a small film, so that it runs at its real speed.
 avconvert --source 41291.mp4 --output film.mov --preset Preset960x540 --replace > /dev/null && ls -l film.mov
 

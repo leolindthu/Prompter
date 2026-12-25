@@ -47,6 +47,44 @@ final class BlurTests: XCTestCase {
         for i in 0..<60 { XCTAssertEqual(Int(px[i * 4]), Int(before[i * 4]), accuracy: 6) }
     }
 
+    /// Light ceiling over a dark wall, and the head reaches almost to the line. Right beside the head
+    /// the blurred background is as dark or light as far away from it.
+    func testNoArchAroundTheHead() {
+        let size = CGRect(x: 0, y: 0, width: 1080, height: 1920)
+        let ceiling = CIImage(color: CIColor(red: 0.7, green: 0.7, blue: 0.7)).cropped(to: CGRect(x: 0, y: 1400, width: 1080, height: 520))
+        let picture = ceiling.composited(over: CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1)).cropped(to: size))
+        let head = CIImage(color: .white).cropped(to: CGRect(x: 200, y: 0, width: 140, height: 695))
+        let mask = head.composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 540, height: 960)))
+        let result = PortraitBlur.compose(picture, mask: mask, fine: true, strength: 0.6)
+        for y in stride(from: 1300, to: 1500, by: 20) {
+            var px = [UInt8](repeating: 0, count: 1080 * 4)
+            CIContext().render(result, toBitmap: &px, rowBytes: 4320, bounds: CGRect(x: 0, y: y, width: 1080, height: 1), format: .RGBA8, colorSpace: nil)
+            XCTAssertEqual(Int(px[380 * 4]), Int(px[60 * 4]), accuracy: 12, "height \(y)")
+            if y > 1400 { XCTAssertEqual(Int(px[540 * 4]), Int(px[60 * 4]), accuracy: 12, "above the head, height \(y)") }
+        }
+    }
+
+    /// The search takes the strip of dark wall between hair and ceiling for hair. It must go. Real hair up to the line stays.
+    func testNoFlatLidOnTheHair() {
+        let w = 540, h = 960
+        func top(_ strip: UInt8) -> (lid: UInt8, head: UInt8) {
+            var picture = [UInt8](repeating: 0, count: w * h * 4), mask = [UInt8](repeating: 0, count: w * h)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let head = y >= 340 && (200..<340).contains(x), lid = (300..<340).contains(y) && (220..<320).contains(x)
+                    let c: UInt8 = head ? 90 : lid ? strip : y < 300 ? 200 : 20
+                    for i in 0..<4 { picture[(y * w + x) * 4 + i] = c }
+                    if head || lid { mask[y * w + x] = 255 }
+                }
+            }
+            Crown.clear(mask: &mask, maskRow: w, picture: picture, pictureRow: w * 4, width: w, height: h)
+            return (mask[315 * w + 270], mask[380 * w + 270])
+        }
+        XCTAssertLessThan(top(20).lid, 30)
+        XCTAssertEqual(top(20).head, 255)
+        XCTAssertEqual(top(90).lid, 255)
+    }
+
     /// The person search is in the app, runs, and finds nobody in an empty picture.
     func testVideoSearch() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "Matte", withExtension: "mlmodelc"))

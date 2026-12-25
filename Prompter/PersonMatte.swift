@@ -43,6 +43,15 @@ final class PersonMatte {
         let next = (0..<4).compactMap { out.featureValue(for: "n\($0)")?.multiArrayValue }
         guard next.count == 4 else { return nil }
         memory = next
-        return out.featureValue(for: "person")?.imageBufferValue
+        guard let person = out.featureValue(for: "person")?.imageBufferValue else { return nil }
+        CVPixelBufferLockBaseAddress(person, [])
+        CVPixelBufferLockBaseAddress(small, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(person, []); CVPixelBufferUnlockBaseAddress(small, .readOnly) }
+        if let mask = CVPixelBufferGetBaseAddress(person), let look = CVPixelBufferGetBaseAddress(small) {
+            Crown.clear(mask: mask.assumingMemoryBound(to: UInt8.self), maskRow: CVPixelBufferGetBytesPerRow(person),
+                        picture: look.assumingMemoryBound(to: UInt8.self), pictureRow: CVPixelBufferGetBytesPerRow(small),
+                        width: Int(size.width), height: Int(size.height))
+        }
+        return person
     }
 }

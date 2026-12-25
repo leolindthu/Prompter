@@ -231,27 +231,35 @@ final class PortraitBlur {
         cut.inputImage = CIImage(color: .clear).cropped(to: smallExtent)
         cut.backgroundImage = small
         cut.maskImage = grow.outputImage
+        // Fill the hole with the background left and right of it, at the same height. So a line behind the head,
+        // as the edge of a ceiling, goes on behind it, and no light or dark arch stands around the hair.
+        // A small gap, as between two fingers, has no background close by. There the simply blurred picture is used.
+        var filled = small.clampedToExtent().applyingGaussianBlur(sigma: 8).cropped(to: smallExtent)
+        let holed = cut.outputImage?.cropped(to: smallExtent)
+        for radius: Float in [60, 12] { // from far, then from near
+            let wide = CIFilter.motionBlur()
+            wide.inputImage = holed
+            wide.angle = 0
+            wide.radius = radius
+            let known = CIFilter.colorMatrix() // red = 6 x cover
+            known.inputImage = wide.outputImage
+            known.rVector = CIVector(x: 0, y: 0, z: 0, w: 6)
+            known.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+            known.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+            let layer = CIFilter.blendWithRedMask()
+            layer.inputImage = wide.outputImage?.unpremultiplyingAlpha().settingAlphaOne(in: smallExtent).cropped(to: smallExtent)
+            layer.backgroundImage = filled
+            layer.maskImage = known.outputImage?.applyingFilter("CIColorClamp").cropped(to: smallExtent)
+            filled = layer.outputImage?.cropped(to: smallExtent) ?? filled
+        }
         // A round lens blur, so lamps become discs.
         let lens = CIFilter.bokehBlur()
-        lens.inputImage = cut.outputImage?.cropped(to: smallExtent)
+        lens.inputImage = (holed?.composited(over: filled) ?? filled).cropped(to: smallExtent).clampedToExtent()
         lens.radius = Float(3 + 13 * strength)
         lens.ringSize = 0.1
         lens.ringAmount = 0
         lens.softness = 1
-        // Dividing by the blurred cover fills the hole with background only.
-        let filled = lens.outputImage?.unpremultiplyingAlpha().settingAlphaOne(in: smallExtent).cropped(to: smallExtent)
-        // A small gap, as between two fingers, has no background close by, and would turn black.
-        // There the simply blurred picture is used.
-        let known = CIFilter.colorMatrix() // red = 6 x cover
-        known.inputImage = lens.outputImage
-        known.rVector = CIVector(x: 0, y: 0, z: 0, w: 6)
-        known.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-        known.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-        let gap = CIFilter.blendWithRedMask()
-        gap.inputImage = filled
-        gap.backgroundImage = small.clampedToExtent().applyingGaussianBlur(sigma: 8).cropped(to: smallExtent)
-        gap.maskImage = known.outputImage?.applyingFilter("CIColorClamp").cropped(to: smallExtent)
-        let background = gap.outputImage?.cropped(to: smallExtent).clampedToExtent()
+        let background = lens.outputImage?.cropped(to: smallExtent).clampedToExtent()
             .transformed(by: CGAffineTransform(scaleX: 1 / k, y: 1 / k)).cropped(to: size)
         let mix = CIFilter.blendWithRedMask()
         mix.inputImage = image

@@ -175,7 +175,7 @@ struct ContentView: View {
             }
             HStack(spacing: 10) {
                 micMenu.frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: camera.zoomSteps.count > 3 ? 14 : 22) {
+                HStack(spacing: camera.zoomSteps.count > 3 ? 8 : 22) { // each step is 36 points wide or more
                     ForEach(camera.zoomSteps, id: \.self) { z in
                         let on = abs(camera.zoom - z) < 0.05
                         Button { camera.setZoom(z) } label: {
