@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "6.0"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "6.1"
+    CURRENT_PROJECT_VERSION: "7"
 targets:
   Prompter:
     type: application
@@ -48,7 +48,7 @@ targets:
         NSMicrophoneUsageDescription: Prompter records your voice from the iPhone mic or an external mic.
         NSPhotoLibraryAddUsageDescription: Prompter saves your takes to Photos.
     scheme:
-      testTargets: [PrompterTests]
+      testTargets: [PrompterTests, PrompterUITests]
   PrompterTests:
     type: bundle.unit-test
     platform: iOS
@@ -59,3 +59,12 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: true
         HEADER_SEARCH_PATHS: $(SRCROOT)/Vendor/include
+  PrompterUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [PrompterUITests]
+    dependencies:
+      - target: Prompter
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true

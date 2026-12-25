@@ -5,7 +5,7 @@ import Combine
 /// Runs the real app in the simulator, which has no camera and no microphone: a video file and a
 /// sound file go in where the camera and the microphone go in on a phone. Used by CI.
 /// Files come from the app's Documents folder:
-/// -test -video v.mp4 -sound s.wav -scriptfile s.txt [-place 40] [-blur] [-record] [-open script|inbox|settings|take]
+/// -test -video v.mp4 -sound s.wav -scriptfile s.txt [-place 40] [-textlow 0.4] [-blur] [-record] [-open script|inbox|settings|take]
 enum TestRun {
     static var isOn: Bool { CommandLine.arguments.contains("-test") }
 
@@ -26,6 +26,7 @@ enum TestRun {
             setScript(s)
             prompter.load(s)
         }
+        if let low = value("-textlow").flatMap(Double.init) { UserDefaults.standard.set(low, forKey: "textLow") }
         camera.pretend(mic: "DJI Mic Mini", zoomSteps: [0.5, 1, 2, 3])
         camera.blurOn = CommandLine.arguments.contains("-blur")
         inbox.scripts = [

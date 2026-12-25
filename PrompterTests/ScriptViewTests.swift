@@ -36,3 +36,16 @@ final class ScriptViewTests: XCTestCase {
         try check([(one, old), (two, old), (two, Follower(script: two).tokens)], goTo: 200)
     }
 }
+
+final class TextPlaceTests: XCTestCase {
+    func testStaysBetweenTheTopAndTheControls() {
+        let start = TextPlace(room: 520, low: 0, height: 234) // iPhone 15
+        XCTAssertEqual(start.moved(by: 367).low, 367)
+        XCTAssertEqual(start.moved(by: 367).height, 153, "no longer than the room")
+        XCTAssertEqual(start.moved(by: 900).low, 400)
+        XCTAssertEqual(start.moved(by: 900).height, 120, "always some lines")
+        XCTAssertEqual(start.moved(by: -50), start)
+        XCTAssertEqual(start.taller(by: 900).height, 520)
+        XCTAssertEqual(start.taller(by: -900).height, 120)
+    }
+}

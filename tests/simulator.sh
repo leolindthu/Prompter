@@ -22,14 +22,14 @@ cp hard.*.wav film.mov tests/hard_script.txt "$DOCS/"
 take() { # name, arguments
   local name=$1; shift
   rm -f "$DOCS/result.txt"
-  xcrun simctl launch --terminate-running-process booted $APP -test -scriptfile hard_script.txt "$@" > /dev/null
+  xcrun simctl launch --terminate-running-process booted $APP -test -scriptfile hard_script.txt "$@" -textlow 0 > /dev/null
   for _ in $(seq 1 100); do [ -f "$DOCS/result.txt" ] && break; sleep 2; done
   cp "$DOCS/result.txt" out/$name.txt || echo "no result for $name"
   cp "$DOCS/last-take.txt" out/$name.log
 }
 shot() { # name, seconds, arguments
   local name=$1 wait=$2; shift 2
-  xcrun simctl launch --terminate-running-process booted $APP -test -scriptfile hard_script.txt -video film.mov "$@" > /dev/null
+  xcrun simctl launch --terminate-running-process booted $APP -test -scriptfile hard_script.txt -video film.mov "$@" -textlow 0 > /dev/null
   sleep $wait; xcrun simctl io booted screenshot out/$name.png 2>/dev/null
   cp "$DOCS/last-take.txt" out/$name.log
 }
@@ -39,8 +39,10 @@ shot idle 6
 take clean -video film.mov -sound hard.clean.wav -record
 cp "$DOCS"/Takes/*.mov out/take.mov
 tail -3 out/clean.txt; grep -v heard out/clean.log | tail -12
-take stress -sound hard.stress.wav -record
+take stress -sound hard.stress.wav -record -textlow 0.42 # the text in the middle of the screen
 shot place 6 -place 150
+shot low 6 -textlow 0.42
+shot lowest 8 -textlow 1 -place 150 -blur
 shot blur 8 -blur
 rm -f "$DOCS/result.txt"
 shot recording 14 -record -sound hard.clean.wav

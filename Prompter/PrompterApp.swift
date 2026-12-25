@@ -37,6 +37,21 @@ final class Prompter: ObservableObject {
     }
 }
 
+/// Where the text stands, in points below the Dynamic Island. It always shows some lines and never runs into the controls.
+struct TextPlace: Equatable {
+    static let least = 120.0
+    let room, low, height: Double
+
+    init(room: Double, low: Double, height: Double) {
+        self.room = max(Self.least, room)
+        self.low = min(max(0, low), self.room - Self.least)
+        self.height = min(max(Self.least, height), self.room - self.low)
+    }
+
+    func moved(by d: Double) -> TextPlace { TextPlace(room: room, low: low + d, height: height) }
+    func taller(by d: Double) -> TextPlace { TextPlace(room: room, low: low, height: height + d) }
+}
+
 struct ContentView: View {
     @StateObject private var camera = Camera()
     @StateObject private var prompter = Prompter()
@@ -44,10 +59,11 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("script") private var script = sampleScript
     @AppStorage("fontSize") private var fontSize = 32.0
-    @AppStorage("textHeight") private var textHeight = 0.42 // part of the picture
+    @AppStorage("textHeight") private var textHeight = 0.42 // lower edge when the text stands at the top, part of the picture
+    @AppStorage("textLow") private var textLow = 0.0 // how far the text was moved down, part of the picture
     @AppStorage("sideMargin") private var sideMargin = 22.0
     @State private var sheet: Sheet?
-    @State private var heightAtStart: Double?
+    @State private var placeAtStart: TextPlace? // when a finger took one of the two handles
 
     enum Sheet: String, Identifiable { case script, inbox, settings, take; var id: String { rawValue } }
 
@@ -56,11 +72,15 @@ struct ContentView: View {
             let top = geo.safeAreaInsets.top
             let W = geo.size.width, H = geo.size.height + top + geo.safeAreaInsets.bottom
             let picture = min(W * 16 / 9, H)
+            let controlRow = max(96, H - picture - geo.safeAreaInsets.bottom + 8), underControls = max(8, geo.safeAreaInsets.bottom - 8)
+            // The text ends above the mic, the zoom steps and the blur slider.
+            let place = TextPlace(room: H - controlRow - underControls - 120 - top, low: picture * textLow, height: picture * textHeight - top)
             ZStack(alignment: .top) {
                 Color.black
                 PreviewView(camera: camera, onRecordButton: toggleRecording)
                     .frame(width: W, height: picture)
-                scriptArea(height: max(top + 120, picture * textHeight), top: top)
+                shade(place, top: top)
+                scriptArea(place, top: top, picture: picture)
                 VStack(spacing: 0) {
                     Spacer()
                     overPicture
@@ -73,8 +93,8 @@ struct ContentView: View {
                         }
                     controls
                         .padding(.horizontal, 26)
-                        .frame(height: max(96, H - picture - geo.safeAreaInsets.bottom + 8))
-                        .padding(.bottom, max(8, geo.safeAreaInsets.bottom - 8))
+                        .frame(height: controlRow)
+                        .padding(.bottom, underControls)
                 }
             }
             .ignoresSafeArea()
@@ -118,36 +138,64 @@ struct ContentView: View {
 
     // MARK: Script
 
-    private func scriptArea(height: Double, top: Double) -> some View {
-        ScriptView(script: script, tokens: prompter.follower.tokens, position: prompter.position,
-                   fontSize: fontSize, sideMargin: sideMargin, topInset: top,
-                   onMove: { prompter.jump(toOffset: $0) }, onFontSize: { fontSize = $0 })
-            .frame(height: height)
-            .background(alignment: .top) {
-                LinearGradient(stops: [.init(color: .black.opacity(0.72), location: 0),
-                                       .init(color: .black.opacity(0.62), location: 0.78),
-                                       .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: height + 50)
-                    .allowsHitTesting(false)
+    private func scriptArea(_ place: TextPlace, top: Double, picture: Double) -> some View {
+        let inset = min(12, top) // where the text fades out
+        return ScriptView(script: script, tokens: prompter.follower.tokens, position: prompter.position,
+                          fontSize: fontSize, sideMargin: sideMargin, topInset: inset,
+                          onMove: { prompter.jump(toOffset: $0) }, onFontSize: { fontSize = $0 })
+            .frame(height: inset + place.height)
+            .overlay(alignment: .top) {
+                if !camera.isRecording { moveHandle(place, picture: picture) }
             }
             .overlay(alignment: .bottom) {
-                if !camera.isRecording { heightHandle(height) }
+                if !camera.isRecording { heightHandle(place, top: top, picture: picture) }
             }
+            .padding(.top, top - inset + place.low)
+    }
+
+    /// The dark ground under the text. At the top it goes to the edge of the screen, lower down it fades in.
+    private func shade(_ place: TextPlace, top: Double) -> some View {
+        let start = max(0, top + place.low - 70), text = top + place.low - start
+        let height = text + place.height + 50
+        return LinearGradient(stops: [.init(color: .black.opacity(0.72 * (1 - min(1, place.low / 50))), location: 0),
+                                      .init(color: .black.opacity(0.7), location: text / height),
+                                      .init(color: .black.opacity(0.62), location: 0.78),
+                                      .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+            .frame(height: height)
+            .padding(.top, start)
+            .allowsHitTesting(false)
+    }
+
+    /// Drag to move the text up or down. It stays there, also after the app was closed.
+    private func moveHandle(_ place: TextPlace, picture: Double) -> some View {
+        Image(systemName: "arrow.up.and.down").font(.system(size: 13, weight: .bold))
+            .frame(width: 48, height: 24)
+            .background(.black.opacity(0.55), in: Capsule())
+            .overlay { Capsule().stroke(.white.opacity(0.4)) }
+            .frame(width: 120, height: 44).contentShape(Rectangle())
+            .gesture(handle(place) { start, moved in textLow = start.moved(by: moved).low / picture })
+            .accessibilityElement()
+            .accessibilityLabel("Move text")
     }
 
     /// Drag to show more or less text.
-    private func heightHandle(_ height: Double) -> some View {
+    private func heightHandle(_ place: TextPlace, top: Double, picture: Double) -> some View {
         Capsule().fill(.white.opacity(0.55)).frame(width: 40, height: 4)
             .frame(width: 120, height: 36).contentShape(Rectangle())
             .offset(y: 32)
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { v in
-                    let start = heightAtStart ?? textHeight
-                    heightAtStart = start
-                    textHeight = min(0.8, max(0.2, start + v.translation.height / (height / textHeight)))
-                }
-                .onEnded { _ in heightAtStart = nil })
+            .gesture(handle(place) { start, moved in textHeight = (start.taller(by: moved).height + top) / picture })
+            .accessibilityElement()
             .accessibilityLabel("Text height")
+    }
+
+    private func handle(_ place: TextPlace, _ change: @escaping (TextPlace, Double) -> Void) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { v in
+                let start = placeAtStart ?? place
+                placeAtStart = start
+                change(start, v.translation.height)
+            }
+            .onEnded { _ in placeAtStart = nil }
     }
 
     // MARK: Controls
