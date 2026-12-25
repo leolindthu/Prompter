@@ -108,8 +108,18 @@ final class TakeWriter {
         }
         // A writer that broke in the middle leaves a file that plays up to that point.
         guard writer.status == .writing else { done(url, nil); return }
-        flushSound()
         video.markAsFinished()
+        close(tries: 40, done)
+    }
+
+    /// The last sound can still wait for the writer. Two seconds at most.
+    private func close(tries: Int, _ done: @escaping (URL?, String?) -> Void) {
+        flushSound()
+        if !waitingSound.isEmpty, tries > 0, writer.status == .writing {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { self.close(tries: tries - 1, done) }
+            return
+        }
+        guard writer.status == .writing else { done(url, nil); return }
         audio.markAsFinished()
         writer.finishWriting { [writer, url] in
             done(url, writer.error?.localizedDescription)

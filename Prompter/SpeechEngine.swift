@@ -11,6 +11,7 @@ final class SpeechEngine {
     private var recognizer: OpaquePointer?
     private var stream: OpaquePointer?
     private var streamRate: Int32 = 0
+    private var oddSound = false
     private var listening = false
     private var segment = 0
     private var lastText = ""
@@ -71,7 +72,14 @@ final class SpeechEngine {
 
     /// Called with each microphone buffer.
     func append(_ buffer: CMSampleBuffer) {
-        guard let (samples, rate) = Self.mono(buffer) else { return }
+        guard let (samples, rate) = Self.mono(buffer) else {
+            if !oddSound {
+                oddSound = true
+                Log.add("unknown sound: \(buffer.formatDescription.map { "\($0)" } ?? "?")")
+                problem("Voice tracking cannot use the sound of this mic. Pick another one.")
+            }
+            return
+        }
         queue.async { self.hear(samples, rate) }
     }
 

@@ -5,7 +5,6 @@ import SwiftUI
 /// The picture, whole, as it is recorded.
 struct PreviewView: UIViewRepresentable {
     let camera: Camera
-    let showsProcessedFrames: Bool
     let onRecordButton: () -> Void
 
     func makeUIView(context: Context) -> PreviewLayers {
@@ -24,7 +23,7 @@ struct PreviewView: UIViewRepresentable {
         return v
     }
 
-    func updateUIView(_ v: PreviewLayers, context: Context) { camera.screen.isHidden = !showsProcessedFrames }
+    func updateUIView(_ v: PreviewLayers, context: Context) {}
 }
 
 final class PreviewLayers: UIView {

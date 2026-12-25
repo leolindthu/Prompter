@@ -58,7 +58,7 @@ struct ContentView: View {
             let picture = min(W * 16 / 9, H)
             ZStack(alignment: .top) {
                 Color.black
-                PreviewView(camera: camera, showsProcessedFrames: camera.showsProcessedFrames, onRecordButton: toggleRecording)
+                PreviewView(camera: camera, onRecordButton: toggleRecording)
                     .frame(width: W, height: picture)
                 scriptArea(height: max(top + 120, picture * textHeight), top: top)
                 VStack(spacing: 0) {

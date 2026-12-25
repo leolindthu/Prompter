@@ -20,8 +20,6 @@ final class Camera: NSObject, ObservableObject {
     @Published private(set) var level: Float = 0      // 0 ... 1
     @Published private(set) var notice = ""
     @Published private(set) var lastTake: URL?
-    /// True while `screen` shows the frames (own blur). Else the camera preview layer shows them.
-    @Published private(set) var showsProcessedFrames = false
 
     @Published var blurOn = UserDefaults.standard.bool(forKey: "blurOn") {
         didSet { UserDefaults.standard.set(blurOn, forKey: "blurOn"); blurChanged() }
@@ -42,12 +40,13 @@ final class Camera: NSObject, ObservableObject {
 
     let session = AVCaptureSession()
     let speech = SpeechEngine()
-    /// Shows processed frames. The preview view puts it on top of the camera preview layer.
+    /// Shows the frames that go into the take: same crop, same blur. The preview view puts it on top of
+    /// the camera preview layer, which is only seen before the first frame.
     let screen = AVSampleBufferDisplayLayer()
 
     // MARK: Only touched on `queue`
 
-    private let queue = DispatchQueue(label: "prompter.capture", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "prompter.capture", qos: .userInteractive, autoreleaseFrequency: .workItem)
     private let videoOut = AVCaptureVideoDataOutput()
     private let audioOut = AVCaptureAudioDataOutput()
     private let faceOut = AVCaptureMetadataOutput() // Apple Cinematic needs the faces and bodies it finds
@@ -62,8 +61,10 @@ final class Camera: NSObject, ObservableObject {
     private var blurFailed = false
     private var writer: TakeWriter?
     private var stopAt: CMTime?
+    private var dropBefore = CMTime.zero // after a change of camera: frames from before the zoom is set
     private var lightWatch: NSKeyValueObservation?
 
+    private var saveTask = UIBackgroundTaskIdentifier.invalid
     private var levelTimer: Timer?
     private var noticeNumber = 0
     private var modelPercent = 0
@@ -113,7 +114,9 @@ final class Camera: NSObject, ObservableObject {
                 try await SpeechModel.fetch { part in
                     DispatchQueue.main.async {
                         self.modelPercent = Int(part * 100)
-                        self.say("Getting voice tracking, only this once: \(self.modelPercent)%", stay: true)
+                        let line = "Getting voice tracking, only this once: "
+                        guard self.notice.isEmpty || self.notice.hasPrefix(line) || self.notice.hasPrefix("Voice tracking") else { return }
+                        self.say(line + "\(self.modelPercent)%", stay: true)
                     }
                 }
             } catch {
@@ -123,7 +126,7 @@ final class Camera: NSObject, ObservableObject {
             }
         }
         speech.load()
-        if isFirst { say("Voice tracking is ready.") }
+        if isFirst, notice.isEmpty || notice.hasPrefix("Getting") || notice.hasPrefix("Voice") { say("Voice tracking is ready.") }
     }
 
     private func buildSession() {
@@ -189,8 +192,9 @@ final class Camera: NSObject, ObservableObject {
         }
         lightWatch = nil
         session.beginConfiguration()
-        faceOut.metadataObjectTypes = []
         if let old = videoInput { session.removeInput(old) }
+        // Only now: Apple throws when the list changes while a cinematic input is in the session.
+        if let problem = PRTry({ self.faceOut.metadataObjectTypes = [] }) { Log.add("metadata: \(problem)") }
         guard session.canAddInput(input) else {
             if let old = videoInput { session.addInput(old) }
             session.commitConfiguration()
@@ -216,10 +220,8 @@ final class Camera: NSObject, ObservableObject {
         if wantsApple && !appleBlurRuns { tell("Apple Cinematic does not run on this camera. Standard blur is on.") }
         let d = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
         Log.add("camera \(dev.deviceType.rawValue) \(toFront ? "front" : "back") \(d.width)x\(d.height), blur \(own ? "own" : appleBlurRuns ? "apple" : "off"), stabilization \(videoOut.connection(with: .video)?.activeVideoStabilizationMode.rawValue ?? -9)")
-        DispatchQueue.main.async {
-            self.front = toFront
-            if !own { self.showsProcessedFrames = false; self.screen.sampleBufferRenderer.flush(removingDisplayedImage: true) }
-        }
+        dropBefore = now
+        DispatchQueue.main.async { self.front = toFront }
     }
 
     /// Apple Cinematic, inside a session change. Every step here can throw an Objective-C exception.
@@ -234,18 +236,22 @@ final class Camera: NSObject, ObservableObject {
                 input.isCinematicVideoCaptureEnabled = true
                 self.faceOut.metadataObjectTypes = self.faceOut.requiredMetadataObjectTypesForCinematicVideoCapture
             }
-            if let problem { Log.add("cinematic: \(problem)"); return false }
-            setAperture(input)
+            if let problem {
+                Log.add("cinematic: \(problem)")
+                _ = PRTry { input.isCinematicVideoCaptureEnabled = false }
+                return false
+            }
+            setAperture(input, isNew: true)
             return input.isCinematicVideoCaptureEnabled
         }
         #endif
         return false
     }
 
-    /// Never while recording: Apple throws then.
-    private func setAperture(_ input: AVCaptureDeviceInput) {
+    /// Not while recording, Apple throws then. A camera that just came in takes it.
+    private func setAperture(_ input: AVCaptureDeviceInput, isNew: Bool = false) {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), input.isCinematicVideoCaptureEnabled, writer == nil {
+        if #available(iOS 26.0, *), input.isCinematicVideoCaptureEnabled, writer == nil || isNew {
             let f = input.device.activeFormat
             let lo = f.minSimulatedAperture, hi = f.maxSimulatedAperture
             guard lo > 0, hi > lo else { return }
@@ -276,11 +282,9 @@ final class Camera: NSObject, ObservableObject {
             c.isVideoMirrored = videoInput?.device.position == .front // the take looks like the preview
         }
         if c.isVideoStabilizationSupported, let format = videoInput?.device.activeFormat {
-            let modes: [AVCaptureVideoStabilizationMode] = [.cinematicExtended, .cinematic, .standard]
-            // With blur the picture must keep up with the face on the screen: use the quick mode.
-            let wanted = config.blurOn ? [.standard] : modes
-            c.preferredVideoStabilizationMode = config.stabilize
-                ? wanted.first { format.isVideoStabilizationModeSupported($0) } ?? .auto : .off
+            // The stronger modes show the picture about a second late.
+            c.preferredVideoStabilizationMode = !config.stabilize ? .off
+                : format.isVideoStabilizationModeSupported(.standard) ? .standard : .auto
         }
     }
 
@@ -454,6 +458,9 @@ final class Camera: NSObject, ObservableObject {
 
     func startRecording() {
         guard !isRecording else { return }
+        #if !targetEnvironment(simulator)
+        guard session.isRunning, !session.isInterrupted else { say("The camera is not running yet. Try again in a moment."); return }
+        #endif
         let free = (try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? .max
         guard free > 500_000_000 else { say("The iPhone is full. Free some space first."); return }
@@ -498,18 +505,23 @@ final class Camera: NSObject, ObservableObject {
         speech.stop()
         let stop = now
         // The save must finish when the app goes to the background.
-        var task = UIBackgroundTaskIdentifier.invalid
-        task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
-        let done = { DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) } }
+        endSaveTask()
+        saveTask = UIApplication.shared.beginBackgroundTask { self.endSaveTask() }
         queue.async {
-            guard let mine = self.writer else { done(); return }
+            guard let mine = self.writer else { DispatchQueue.main.async { self.endSaveTask() }; return }
             // Stabilized video comes in late. Take its frames up to the stop time, then close the file.
             self.stopAt = stop
             self.queue.asyncAfter(deadline: .now() + (self.session.isRunning ? 1.5 : 0)) {
                 if self.writer === mine { self.finishTake() }
-                done()
             }
         }
+    }
+
+    /// The take is in Photos, or cannot go there now. Main queue.
+    private func endSaveTask() {
+        guard saveTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(saveTask)
+        saveTask = .invalid
     }
 
     /// Runs on `queue`.
@@ -523,14 +535,14 @@ final class Camera: NSObject, ObservableObject {
         Log.save()
         w.finish { url, reason in
             DispatchQueue.main.async {
-                guard let url else { self.say("Take not saved: \(reason ?? "")", stay: true); return }
+                guard let url else { self.say("Take not saved: \(reason ?? "")", stay: true); self.endSaveTask(); return }
                 self.saveToPhotos(url)
             }
         }
     }
 
     func capture(video sb: CMSampleBuffer) {
-        if writer != nil, let stop = stopAt, sb.presentationTimeStamp >= stop { finishTake() }
+        guard sb.presentationTimeStamp >= dropBefore else { return }
         var frame = sb
         if config.blurOn, !appleBlurRuns {
             if let blurred = blur.apply(to: sb) { frame = blurred } else if !blurFailed {
@@ -538,12 +550,9 @@ final class Camera: NSObject, ObservableObject {
                 Log.add("blur failed: \(blur.problem ?? "no mask")")
                 tell("The blur does not run on this iPhone.")
             }
-            show(frame)
-        } else {
-            #if targetEnvironment(simulator)
-            show(frame) // no camera, so no camera preview
-            #endif
         }
+        show(frame)
+        if let stop = stopAt, sb.presentationTimeStamp >= stop { return } // the timer closes the file, late sound still gets in
         writer?.add(video: frame)
         if let problem = writer?.problem {
             Log.add("writer: \(problem)")
@@ -568,7 +577,6 @@ final class Camera: NSObject, ObservableObject {
         let r = screen.sampleBufferRenderer
         if r.status == .failed { r.flush() }
         r.enqueue(copy)
-        DispatchQueue.main.async { if !self.showsProcessedFrames { self.showsProcessedFrames = true } }
     }
 
     // MARK: Keep the take
@@ -577,13 +585,18 @@ final class Camera: NSObject, ObservableObject {
     private func saveToPhotos(_ url: URL) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
-                DispatchQueue.main.async { self.lastTake = url; self.say("Allow Photos in Settings > Prompter. The take is safe in the app.", stay: true) }
+                DispatchQueue.main.async {
+                    self.lastTake = url
+                    self.say("Allow Photos in Settings > Prompter. The take is safe in the app.", stay: true)
+                    self.endSaveTask()
+                }
                 return
             }
             PHPhotoLibrary.shared().performChanges({
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             }) { ok, error in
                 DispatchQueue.main.async {
+                    defer { self.endSaveTask() }
                     guard ok else {
                         self.lastTake = url
                         self.say("Photos did not take it: \(error?.localizedDescription ?? "unknown"). The take is safe in the app.", stay: true)
@@ -633,7 +646,10 @@ final class Camera: NSObject, ObservableObject {
     @objc private func sessionFailed(_ note: Notification) {
         let e = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
         Log.add("camera error \(e?.code ?? 0) \(e?.localizedDescription ?? "")")
-        DispatchQueue.main.async { if self.isRecording { self.stopRecording() } }
+        DispatchQueue.main.async {
+            if self.isRecording { self.stopRecording() }
+            if e?.code == AVError.mediaServicesWereReset.rawValue { self.setUpSound() }
+        }
         queue.asyncAfter(deadline: .now() + 1) { if !self.session.isRunning { self.session.startRunning() } }
     }
 
