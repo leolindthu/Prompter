@@ -28,7 +28,7 @@ final class PortraitBlur {
     private var pool: CVPixelBufferPool?
     private var poolSize = CGSize.zero
     /// 0 = nobody in the picture, 1 = somebody. Moves slowly, so the blur fades in and out.
-    private var presence = 1.0
+    private var presence: Double?
     private(set) var problem: String?
     private(set) var person: CVPixelBuffer? // the last mask, for the test tool
 
@@ -52,8 +52,10 @@ final class PortraitBlur {
         guard let mask = request.results?.first?.pixelBuffer, let target = newBuffer(like: source) else { return nil }
         person = mask
         let somebody = Self.cover(mask) > 0.01
-        if presence == (somebody ? 0 : 1) { Log.add(somebody ? "blur: person is back" : "blur: nobody in the picture") }
-        presence = min(1, max(0, presence + (somebody ? 0.08 : -0.08)))
+        let before = presence ?? (somebody ? 1 : 0)
+        if before == (somebody ? 0 : 1) || presence == nil { Log.add(somebody ? "blur: person found" : "blur: nobody in the picture") }
+        let presence = min(1, max(0, before + (somebody ? 0.08 : -0.08)))
+        self.presence = presence
         let image = CIImage(cvPixelBuffer: source)
         var result = image
         if presence > 0 {
