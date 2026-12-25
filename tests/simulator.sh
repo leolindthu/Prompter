@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the built app in the simulator with sound and video files in place of microphone and camera.
-# Needs the simulator build in build/. Writes logs, screenshots and a screen recording to out/.
+# Needs the simulator build in build/. Writes logs, screenshots and a take to out/.
 set -uo pipefail
 APP=app.libra8269.forest1037
 mkdir -p out
@@ -34,17 +34,15 @@ shot() { # name, seconds, arguments
   cp "$DOCS/last-take.txt" out/$name.log
 }
 
-xcrun simctl io booted recordVideo --codec=h264 --force out/clean.mp4 & REC=$!
-sleep 1
+shot warmup 90 # a fresh simulator needs more than a minute before it can play a film
+shot idle 6
 take clean -video film.mov -sound hard.clean.wav -record
-kill -INT $REC; wait $REC
 cp "$DOCS"/Takes/*.mov out/take.mov
 tail -3 out/clean.txt; grep -v heard out/clean.log | tail -12
 take stress -sound hard.stress.wav -record
-shot idle 6
 shot place 6 -place 150
 shot blur 8 -blur
-shot recording 14 -blur -record -sound hard.clean.wav
+shot recording 14 -record -sound hard.clean.wav
 shot script 6 -open script
 shot inbox 6 -open inbox
 shot settings 6 -open settings
