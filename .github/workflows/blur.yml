@@ -10,7 +10,7 @@ defaults:
     shell: bash
 jobs:
   blur:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - name: Blur a stock clip with the app's blur code
