@@ -42,8 +42,8 @@ jobs:
           echo "SIM=$SIM" | tee -a "$GITHUB_ENV"
           xcodebuild test -project Prompter.xcodeproj -scheme Prompter -derivedDataPath build \
             -destination "platform=iOS Simulator,name=$SIM" CODE_SIGNING_ALLOWED=NO > test.log 2>&1 \
-            || { grep -E 'error:|Undefined|ld: |failed' test.log | sort -u | head -60; exit 1; }
-          grep -E "Test Case.*(passed|failed)|Executed" test.log
+            || { grep -E 'error:|Undefined|ld: |failed|^TAKE |Test Case.*passed' test.log | sort -u | head -90; exit 1; }
+          grep -E "Test Case.*(passed|failed)|Executed|^TAKE " test.log
       - name: Real takes in the simulator
         if: ${{ !cancelled() }}
         run: |

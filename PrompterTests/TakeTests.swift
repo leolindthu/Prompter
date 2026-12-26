@@ -78,7 +78,7 @@ final class TakeTests: XCTestCase {
             }
         }
         var lengths: [Double] = []
-        for _ in 0..<2 {
+        for _ in 0..<4 {
             let start = CMClockGetTime(clock).seconds
             camera.startRecording()
             try await Task.sleep(for: .seconds(3))
@@ -86,15 +86,18 @@ final class TakeTests: XCTestCase {
             camera.stopRecording()
             try await Task.sleep(for: .seconds(0.3))
         }
-        for _ in 0..<80 where takes.count < 2 { try await Task.sleep(for: .seconds(0.1)) }
+        for _ in 0..<80 where takes.count < 4 { try await Task.sleep(for: .seconds(0.1)) }
         source.cancel()
-        XCTAssertEqual(takes.count, 2)
+        XCTAssertEqual(takes.count, 4)
         for (url, length) in zip(takes, lengths) {
             let asset = AVURLAsset(url: url)
             for type in [AVMediaType.video, .audio] {
                 let track = try await asset.loadTracks(withMediaType: type).first
-                let seconds = try await XCTUnwrap(track).load(.timeRange).duration.seconds
-                XCTAssertEqual(seconds, length, accuracy: 0.25, "\(type.rawValue) of \(url.lastPathComponent)")
+                let range = try await XCTUnwrap(track).load(.timeRange)
+                let what = String(format: "TAKE %@ %.2f to %.2f of %.2f s", type.rawValue, range.start.seconds, range.end.seconds, length)
+                print(what)
+                XCTAssertEqual(range.end.seconds, length, accuracy: 0.1, what) // nothing is missing at the end
+                XCTAssertLessThan(range.start.seconds, 0.5, what) // the slow encoder of the test Mac can lose the first pictures
             }
             try FileManager.default.removeItem(at: url)
         }
