@@ -25,6 +25,7 @@ take() { # name, arguments
   xcrun simctl launch --terminate-running-process booted $APP -test -scriptfile hard_script.txt "$@" -textlow 0 > /dev/null
   for _ in $(seq 1 100); do [ -f "$DOCS/result.txt" ] && break; sleep 2; done
   cp "$DOCS/result.txt" out/$name.txt || echo "no result for $name"
+  sleep 4 # a take without a film closes after three seconds, only then its log is there
   cp "$DOCS/last-take.txt" out/$name.log
 }
 shot() { # name, seconds, arguments
