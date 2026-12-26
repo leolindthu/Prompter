@@ -57,14 +57,49 @@ final class TakeTests: XCTestCase {
         withExtendedLifetime(w) {}
     }
 
-    /// Stabilized pictures reach the app one second after their sound. A flash and a beep at the
+    /// With strong stabilization a picture comes 1.5 s after its sound. The end of a take must still be
+    /// in it when the next take starts at once, and the next one must not hold pictures of the first.
+    @MainActor func testStopAndStartAtOnceWithLatePictures() async throws {
+        let camera = Camera()
+        var takes: [URL] = []
+        camera.pretendPhotos = { takes.append($0) }
+        let source = Task.detached { [self] in
+            let clock = CMClockGetHostTimeClock()
+            while !Task.isCancelled {
+                let t = CMClockGetTime(clock).seconds
+                let picture = frame(t - 1.5, bright: true), heard = sound(t, seconds: 1.0 / 30, loud: true)
+                camera.onCaptureQueue { camera.capture(video: picture); camera.capture(audio: heard) }
+                try? await Task.sleep(for: .seconds(1.0 / 30))
+            }
+        }
+        for _ in 0..<2 {
+            camera.startRecording()
+            try await Task.sleep(for: .seconds(3))
+            camera.stopRecording()
+            try await Task.sleep(for: .seconds(0.3))
+        }
+        for _ in 0..<80 where takes.count < 2 { try await Task.sleep(for: .seconds(0.1)) }
+        source.cancel()
+        XCTAssertEqual(takes.count, 2)
+        for url in takes {
+            let asset = AVURLAsset(url: url)
+            for type in [AVMediaType.video, .audio] {
+                let track = try await asset.loadTracks(withMediaType: type).first
+                let seconds = try await XCTUnwrap(track).load(.timeRange).duration.seconds
+                XCTAssertEqual(seconds, 3, accuracy: 0.4, "\(type.rawValue) of \(url.lastPathComponent)")
+            }
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Stabilized pictures reach the app one or two seconds after their sound. A flash and a beep at the
     /// same moment must stay together in the file, and nothing from before the start may be in it.
     func testSoundAndPictureStayTogether() async throws {
         let url = newURL()
         let w = try TakeWriter(url: url, video: video, audio: TakeWriter.plainAudio, start: CMTime(seconds: 50, preferredTimescale: 600))
         for i in -30..<150 {
-            let t = 50 + Double(i) / 30 // time of the picture; the sound is one second further
-            if i < 120 { w.add(audio: sound(t + 1, seconds: 1.0 / 30, loud: t + 1 >= 52.999)) }
+            let t = 50 + Double(i) / 30 // time of the picture; the sound is two seconds further
+            if i < 90 { w.add(audio: sound(t + 2, seconds: 1.0 / 30, loud: t + 2 >= 52.999)) }
             w.add(video: frame(t, bright: t >= 52.999))
             try await Task.sleep(for: .milliseconds(6))
         }

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// The script close to the lens. The text glides with the voice, a line at the speed it is read.
-/// Drag it to another place, tap a word to go there, pinch to change the size.
+/// Drag it to another place, tap a word to go there, pinch to change the size. A double tap flips the camera.
 struct ScriptView: UIViewRepresentable {
     let script: String
     let tokens: [Token]
@@ -12,12 +12,14 @@ struct ScriptView: UIViewRepresentable {
     let topInset: Double // room for the Dynamic Island
     var onMove: (Int) -> Void = { _ in }       // UTF-16 offset in the script
     var onFontSize: (Double) -> Void = { _ in }
+    var onDoubleTap: () -> Void = {}
 
     func makeUIView(context: Context) -> ScriptScroller { ScriptScroller() }
 
     func updateUIView(_ v: ScriptScroller, context: Context) {
         v.onMove = onMove
         v.onFontSize = onFontSize
+        v.onDoubleTap = onDoubleTap
         v.show(script: script, tokens: tokens, fontSize: fontSize, sideMargin: sideMargin, topInset: topInset)
         v.follow(position)
     }
@@ -26,6 +28,7 @@ struct ScriptView: UIViewRepresentable {
 final class ScriptScroller: UIView, UITextViewDelegate {
     var onMove: (Int) -> Void = { _ in }
     var onFontSize: (Double) -> Void = { _ in }
+    var onDoubleTap: () -> Void = {}
 
     private let text = UITextView(usingTextLayoutManager: false)
     private let fade = CAGradientLayer()
@@ -55,7 +58,11 @@ final class ScriptScroller: UIView, UITextViewDelegate {
         text.textContainer.lineFragmentPadding = 0
         text.layoutManager.allowsNonContiguousLayout = false // else line places are guesses after a big jump
         text.delegate = self
-        text.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+        let double = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
+        double.numberOfTapsRequired = 2
+        let single = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        single.require(toFail: double) // the text keeps its place when the camera flips
+        for g in [double, single] { text.addGestureRecognizer(g) }
         text.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
         addSubview(text)
         fade.colors = [UIColor.clear, .black, .black, .clear].map(\.cgColor)
@@ -193,6 +200,8 @@ final class ScriptScroller: UIView, UITextViewDelegate {
         lm.lineFragmentRect(forGlyphAt: g, effectiveRange: &line)
         onMove(lm.characterIndexForGlyph(at: line.location))
     }
+
+    @objc private func doubleTapped() { onDoubleTap() }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         guard text.textStorage.length > 0 else { return }

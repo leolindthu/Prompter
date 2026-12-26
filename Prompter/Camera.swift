@@ -6,6 +6,7 @@ import UIKit
 /// The camera can flip and zoom while it records; the take goes on in one file.
 final class Camera: NSObject, ObservableObject {
     enum BlurKind: String { case everywhere, apple }
+    enum Stabilization: String { case off, light, strong }
 
     // MARK: What the screen shows (main queue)
 
@@ -25,24 +26,30 @@ final class Camera: NSObject, ObservableObject {
     @Published var blurOn = UserDefaults.standard.bool(forKey: "blurOn") {
         didSet { UserDefaults.standard.set(blurOn, forKey: "blurOn"); blurChanged() }
     }
-    @Published var blurKind = BlurKind(rawValue: UserDefaults.standard.string(forKey: "blurKind") ?? "") ?? .everywhere {
+    /// Apple Cinematic, on an iPhone that can do it. Else the blur of this app does the work.
+    @Published var blurKind = BlurKind(rawValue: UserDefaults.standard.string(forKey: "blurKind") ?? "") ?? .apple {
         didSet { UserDefaults.standard.set(blurKind.rawValue, forKey: "blurKind"); blurChanged() }
     }
     @Published var blurStrength = UserDefaults.standard.object(forKey: "blurStrength") as? Double ?? 0.6 {
         didSet { UserDefaults.standard.set(blurStrength, forKey: "blurStrength"); blurStrengthChanged() }
     }
-    @Published var stabilize = UserDefaults.standard.object(forKey: "stabilize") as? Bool ?? true {
+    @Published var stabilization = Settings.savedStabilization {
         didSet {
-            UserDefaults.standard.set(stabilize, forKey: "stabilize")
-            let on = stabilize
-            queue.async { self.config.stabilize = on; self.useCamera(front: self.usingFront) }
+            UserDefaults.standard.set(stabilization.rawValue, forKey: "stabilization")
+            let kind = stabilization
+            queue.async {
+                self.config.stabilization = kind
+                if self.session.outputs.isEmpty { return } // simulator run: no camera
+                self.useCamera(front: self.usingFront)
+            }
         }
     }
 
     let session = AVCaptureSession()
     let speech = SpeechEngine()
     /// Shows the frames that go into the take: same crop, same blur. The preview view puts it on top of
-    /// the camera preview layer, which is only seen before the first frame.
+    /// the camera's own preview layer. That one is seen before the first frame, and with strong
+    /// stabilization: the frames of the take then come one or two seconds late.
     let screen = AVSampleBufferDisplayLayer()
 
     // MARK: Only touched on `queue`
@@ -61,7 +68,10 @@ final class Camera: NSObject, ObservableObject {
     private let blur = PortraitBlur()
     private var blurFailed = false
     private var writer: TakeWriter?
-    private var stopAt: CMTime?
+    private var closing: Closing?                    // the take before: its last pictures still come in
+    private var isLive = false                       // the screen shows the camera, not the frames of the take
+    private var canDoApple = false
+    private var delay = 0.0                          // seconds from the lens to the app, last frame
     private var dropBefore = CMTime.zero // after a change of camera: frames from before the zoom is set
     private var lightWatch: NSKeyValueObservation?
 
@@ -72,9 +82,22 @@ final class Camera: NSObject, ObservableObject {
 
     private struct Settings {
         var blurOn = UserDefaults.standard.bool(forKey: "blurOn")
-        var blurKind = BlurKind(rawValue: UserDefaults.standard.string(forKey: "blurKind") ?? "") ?? .everywhere
+        var blurKind = BlurKind(rawValue: UserDefaults.standard.string(forKey: "blurKind") ?? "") ?? .apple
         var blurStrength = UserDefaults.standard.object(forKey: "blurStrength") as? Double ?? 0.6
-        var stabilize = UserDefaults.standard.object(forKey: "stabilize") as? Bool ?? true
+        var stabilization = Settings.savedStabilization
+
+        /// Before build 8 it was only on or off.
+        static var savedStabilization: Stabilization {
+            let saved = UserDefaults.standard
+            return Stabilization(rawValue: saved.string(forKey: "stabilization") ?? "")
+                ?? (saved.object(forKey: "stabilize") as? Bool == false ? .off : .strong)
+        }
+    }
+
+    private final class Closing {
+        let writer: TakeWriter, stop: CMTime
+        var hasAllPictures = false
+        init(_ w: TakeWriter, _ t: CMTime) { writer = w; stop = t }
     }
 
     // MARK: Start
@@ -103,6 +126,7 @@ final class Camera: NSObject, ObservableObject {
         }
         queue.async {
             let can = self.cinematicCamera(front: true) != nil || self.cinematicCamera(front: false) != nil
+            self.canDoApple = can
             DispatchQueue.main.async { self.hasAppleBlur = can }
             self.buildSession()
             self.session.startRunning()
@@ -211,18 +235,20 @@ final class Camera: NSObject, ObservableObject {
             appleBlurRuns = turnOnCinematic(dev, format, input)
         }
         if !appleBlurRuns, session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
-        setUpConnection()
+        // Own blur when chosen, and also when Apple's does not run: the button must never do nothing.
+        let own = config.blurOn && !appleBlurRuns
+        let isStrong = setUpConnections(own: own)
         session.commitConfiguration()
+        if isStrong { holdFrameRate(dev) }
+        showLive(isStrong)
         usingFront = toFront
         setUpZoom(dev, front: toFront)
         if appleBlurRuns { watchLight(dev) }
-        // Own blur when chosen, and also when Apple's does not run: the button must never do nothing.
-        let own = config.blurOn && !appleBlurRuns
         blur.strength = config.blurStrength
         videoOut.alwaysDiscardsLateVideoFrames = own
-        if wantsApple && !appleBlurRuns { tell("Apple Cinematic does not run on this camera. Standard blur is on.") }
+        if wantsApple && !appleBlurRuns && canDoApple { tell("Apple Cinematic does not run on this camera. Standard blur is on.") }
         let d = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
-        Log.add("camera \(dev.deviceType.rawValue) \(toFront ? "front" : "back") \(d.width)x\(d.height), blur \(own ? "own" : appleBlurRuns ? "apple" : "off"), stabilization \(videoOut.connection(with: .video)?.activeVideoStabilizationMode.rawValue ?? -9)")
+        Log.add("camera \(dev.deviceType.rawValue) \(toFront ? "front" : "back") \(d.width)x\(d.height), blur \(own ? "own" : appleBlurRuns ? "apple" : "off"), stabilization \(config.stabilization.rawValue)\(isStrong ? ", live screen" : "")")
         dropBefore = now
         DispatchQueue.main.async { self.front = toFront }
     }
@@ -254,7 +280,7 @@ final class Camera: NSObject, ObservableObject {
     /// Not while recording, Apple throws then. A camera that just came in takes it.
     private func setAperture(_ input: AVCaptureDeviceInput, isNew: Bool = false) {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), input.isCinematicVideoCaptureEnabled, writer == nil || isNew {
+        if #available(iOS 26.0, *), input.isCinematicVideoCaptureEnabled, (writer == nil && closing == nil) || isNew {
             let f = input.device.activeFormat
             let lo = f.minSimulatedAperture, hi = f.maxSimulatedAperture
             guard lo > 0, hi > lo else { return }
@@ -277,17 +303,71 @@ final class Camera: NSObject, ObservableObject {
         #endif
     }
 
-    private func setUpConnection() {
-        guard let c = videoOut.connection(with: .video) else { return }
-        if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 } // portrait
-        if c.isVideoMirroringSupported {
-            c.automaticallyAdjustsVideoMirroring = false
-            c.isVideoMirrored = videoInput?.device.position == .front // the take looks like the preview
+    /// Portrait, mirrored in front, and steady. True when the frames get the strong stabilization.
+    ///
+    /// Strong looks one or two seconds ahead, so its frames come that late. The screen then shows the
+    /// preview layer, which has a fast stabilization of its own. The own blur is drawn into the frames
+    /// and must be seen at once, so with it the light kind runs.
+    private func setUpConnections(own: Bool) -> Bool {
+        let format = videoInput?.device.activeFormat
+        let isFront = videoInput?.device.position == .front
+        var isStrong = false
+        for c in session.connections where c.output === videoOut || c.videoPreviewLayer != nil {
+            let problem = PRTry {
+                if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 } // portrait
+                if c.isVideoMirroringSupported {
+                    c.automaticallyAdjustsVideoMirroring = false
+                    c.isVideoMirrored = isFront // the take looks like the preview
+                }
+                guard c.isVideoStabilizationSupported, let format else { return }
+                guard c.output === self.videoOut else {
+                    let fast = self.config.stabilization != .off && format.isVideoStabilizationModeSupported(.previewOptimized)
+                    c.preferredVideoStabilizationMode = fast ? .previewOptimized : .off
+                    return
+                }
+                let strong: [AVCaptureVideoStabilizationMode] = [.cinematicExtended, .cinematic]
+                if self.config.stabilization == .strong, !own, let best = strong.first(where: { format.isVideoStabilizationModeSupported($0) }) {
+                    c.preferredVideoStabilizationMode = best
+                    isStrong = true
+                } else if self.config.stabilization != .off {
+                    c.preferredVideoStabilizationMode = format.isVideoStabilizationModeSupported(.standard) ? .standard : .auto
+                } else {
+                    c.preferredVideoStabilizationMode = .off
+                }
+            }
+            if let problem { Log.add("connection: \(problem)") }
         }
-        if c.isVideoStabilizationSupported, let format = videoInput?.device.activeFormat {
-            // The stronger modes show the picture about a second late.
-            c.preferredVideoStabilizationMode = !config.stabilize ? .off
-                : format.isVideoStabilizationModeSupported(.standard) ? .standard : .auto
+        return isStrong
+    }
+
+    /// Apple asks for one steady frame rate with the strong stabilization.
+    private func holdFrameRate(_ dev: AVCaptureDevice) {
+        let one = CMTime(value: 1, timescale: 30)
+        guard dev.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }),
+              (try? dev.lockForConfiguration()) != nil else { return }
+        let problem = PRTry {
+            dev.activeVideoMinFrameDuration = one
+            dev.activeVideoMaxFrameDuration = one
+        }
+        dev.unlockForConfiguration()
+        if let problem { Log.add("frame rate: \(problem)") }
+    }
+
+    private func showLive(_ live: Bool) {
+        isLive = live
+        DispatchQueue.main.async {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.screen.isHidden = live
+            CATransaction.commit()
+            if live { self.screen.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) }
+        }
+    }
+
+    /// For the problem report: what runs now, 0 off, 1 standard, 2 and 3 strong, 4 the fast one of the screen.
+    private func logStabilization() {
+        for c in session.connections where c.output === videoOut || c.videoPreviewLayer != nil {
+            Log.add("stabilization of the \(c.output === videoOut ? "take" : "screen"): \(c.activeVideoStabilizationMode.rawValue), asked \(c.preferredVideoStabilizationMode.rawValue)")
         }
     }
 
@@ -476,7 +556,7 @@ final class Camera: NSObject, ObservableObject {
         let start = now
         let url = Self.takesFolder.appendingPathComponent("take-\(Int(Date().timeIntervalSince1970)).mov")
         queue.async {
-            self.finishTake() // the take before, when record was pressed again at once
+            self.logStabilization()
             var video = TakeWriter.plainVideo
             if self.videoOut.connection(with: .video) != nil,
                let best = self.videoOut.recommendedVideoSettingsForAssetWriter(writingTo: .mov) { video = best }
@@ -512,10 +592,17 @@ final class Camera: NSObject, ObservableObject {
         saveTask = UIApplication.shared.beginBackgroundTask { self.endSaveTask() }
         queue.async {
             guard let mine = self.writer else { DispatchQueue.main.async { self.endSaveTask() }; return }
+            self.finishTake() // the take before, if it is still open
             // Stabilized video comes in late. Take its frames up to the stop time, then close the file.
-            self.stopAt = stop
-            self.queue.asyncAfter(deadline: .now() + (self.session.isRunning ? 1.5 : 0)) {
-                if self.writer === mine { self.finishTake() }
+            self.writer = nil
+            self.closing = Closing(mine, stop)
+            #if targetEnvironment(simulator)
+            let wait = 3.0
+            #else
+            let wait = self.session.isRunning ? 3.0 : 0
+            #endif
+            self.queue.asyncAfter(deadline: .now() + wait) {
+                if self.closing?.writer === mine { self.finishTake() }
             }
         }
     }
@@ -529,12 +616,11 @@ final class Camera: NSObject, ObservableObject {
 
     /// Runs on `queue`.
     private func finishTake() {
-        guard let w = writer else { return }
-        writer = nil
-        stopAt = nil
+        guard let w = closing?.writer else { return }
+        closing = nil
         if appleBlurRuns, let videoInput { setAperture(videoInput) } // a change made during the take
-        Log.add(String(format: "take finished: %d frames, %d lost, blur %.1f ms, heat %d",
-                       w.frames, w.lostFrames, blur.averageMilliseconds, ProcessInfo.processInfo.thermalState.rawValue))
+        Log.add(String(format: "take finished: %d frames, %d lost, longest gap %.2f s, picture %.2f s late, blur %.1f ms, heat %d",
+                       w.frames, w.lostFrames, w.longestGap, delay, blur.averageMilliseconds, ProcessInfo.processInfo.thermalState.rawValue))
         Log.save()
         w.finish { url, reason in
             DispatchQueue.main.async {
@@ -554,8 +640,16 @@ final class Camera: NSObject, ObservableObject {
                 tell("The blur does not run on this iPhone.")
             }
         }
-        show(frame)
-        if let stop = stopAt, sb.presentationTimeStamp >= stop { return } // the timer closes the file, late sound still gets in
+        if !isLive { show(frame) }
+        delay = (now - sb.presentationTimeStamp).seconds
+        if let c = closing {
+            if sb.presentationTimeStamp < c.stop {
+                c.writer.add(video: frame)
+            } else if !c.hasAllPictures { // a moment for the last sound
+                c.hasAllPictures = true
+                queue.asyncAfter(deadline: .now() + 0.3) { if self.closing === c { self.finishTake() } }
+            }
+        }
         writer?.add(video: frame)
         if let problem = writer?.problem {
             Log.add("writer: \(problem)")
@@ -564,8 +658,8 @@ final class Camera: NSObject, ObservableObject {
     }
 
     func capture(audio sb: CMSampleBuffer) {
+        if let c = closing, sb.presentationTimeStamp < c.stop { c.writer.add(audio: sb); return }
         guard let writer else { return }
-        if let stop = stopAt, sb.presentationTimeStamp >= stop { return }
         speech.append(sb)
         writer.add(audio: sb)
     }
@@ -586,6 +680,9 @@ final class Camera: NSObject, ObservableObject {
 
     /// The take goes to Photos. The newest one also stays in the app for a quick look.
     private func saveToPhotos(_ url: URL) {
+        #if targetEnvironment(simulator)
+        if let pretendPhotos { pretendPhotos(url); endSaveTask(); return }
+        #endif
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async {
@@ -672,8 +769,11 @@ final class Camera: NSObject, ObservableObject {
     private func tell(_ text: String) { DispatchQueue.main.async { self.say(text) } }
 
     #if targetEnvironment(simulator)
+    var pretendPhotos: ((URL) -> Void)?
+
     /// The simulator has no camera: TestRun gives names and numbers that a phone would give.
     func pretend(mic: String, zoomSteps: [Double]) {
+        hasAppleBlur = true
         micName = mic
         micIsExternal = true
         self.zoomSteps = zoomSteps

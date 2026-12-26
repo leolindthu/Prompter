@@ -7,6 +7,8 @@ final class TakeWriter {
     let url: URL
     private(set) var frames = 0
     private(set) var lostFrames = 0
+    private(set) var longestGap = 0.0 // seconds without a new picture, as after a change of camera
+    private var lastPicture = CMTime.invalid
     private let writer: AVAssetWriter
     private let video: AVAssetWriterInput
     private let audio: AVAssetWriterInput
@@ -41,11 +43,15 @@ final class TakeWriter {
             writer.startSession(atSourceTime: sb.presentationTimeStamp)
             started = true
         }
-        if video.isReadyForMoreMediaData, video.append(sb) { frames += 1 } else { lostFrames += 1 }
+        if video.isReadyForMoreMediaData, video.append(sb) {
+            if lastPicture.isValid { longestGap = max(longestGap, (sb.presentationTimeStamp - lastPicture).seconds) }
+            lastPicture = sb.presentationTimeStamp
+            frames += 1
+        } else { lostFrames += 1 }
         flushSound()
     }
 
-    /// Stabilized video arrives up to a second after its sound, and the writer then refuses sound
+    /// Stabilized video arrives one or two seconds after its sound, and the writer then refuses sound
     /// for a moment. The sound waits here, so nothing is lost.
     func add(audio sb: CMSampleBuffer) {
         if let sound = inFirstFormat(sb) { waitingSound.append(sound) }

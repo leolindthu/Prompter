@@ -15,7 +15,11 @@ struct PreviewView: UIViewRepresentable {
         camera.screen.videoGravity = .resizeAspect
         v.layer.addSublayer(camera.screen)
         v.addGestureRecognizer(UIPinchGestureRecognizer(target: v, action: #selector(PreviewLayers.pinched(_:))))
-        v.addGestureRecognizer(UITapGestureRecognizer(target: v, action: #selector(PreviewLayers.tapped(_:))))
+        let flip = UITapGestureRecognizer(target: v, action: #selector(PreviewLayers.doubleTapped))
+        flip.numberOfTapsRequired = 2
+        let focus = UITapGestureRecognizer(target: v, action: #selector(PreviewLayers.tapped(_:)))
+        focus.require(toFail: flip)
+        for g in [flip, focus] { v.addGestureRecognizer(g) }
         // Volume button, camera button or a mic with a shutter key starts and stops the take.
         if #available(iOS 17.2, *) {
             v.addInteraction(AVCaptureEventInteraction { event in if event.phase == .ended { onRecordButton() } })
@@ -42,6 +46,8 @@ final class PreviewLayers: UIView {
     @objc func pinched(_ g: UIPinchGestureRecognizer) {
         if g.state == .began || g.state == .changed { camera?.pinch(began: g.state == .began, scale: g.scale) }
     }
+
+    @objc func doubleTapped() { camera?.flip() }
 
     @objc func tapped(_ g: UITapGestureRecognizer) {
         let p = g.location(in: self)

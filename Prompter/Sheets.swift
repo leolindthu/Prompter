@@ -109,14 +109,26 @@ struct SettingsSheet: View {
                         Slider(value: Binding(get: { 110 - sideMargin }, set: { sideMargin = 110 - $0 }), in: 0...96).frame(width: 210)
                     }
                 }
-                Section("Picture") {
+                Section {
                     if camera.hasAppleBlur {
                         Picker("Blur", selection: $camera.blurKind) {
                             Text("Standard").tag(Camera.BlurKind.everywhere)
                             Text("Apple Cinematic").tag(Camera.BlurKind.apple)
                         }
                     }
-                    Toggle("Stabilization", isOn: $camera.stabilize)
+                    Picker("Stabilization", selection: $camera.stabilization) {
+                        Text("Off").tag(Camera.Stabilization.off)
+                        Text("Light").tag(Camera.Stabilization.light)
+                        Text("Strong").tag(Camera.Stabilization.strong)
+                    }
+                } header: {
+                    Text("Picture")
+                } footer: {
+                    if camera.stabilization == .strong {
+                        Text(camera.hasAppleBlur && camera.blurKind == .apple
+                             ? "Strong is for filming in your hand. If you flip the camera in a take, the picture stands still for a moment."
+                             : "With Standard blur on, the stabilization is always light.")
+                    }
                 }
                 Section {
                     if FileManager.default.fileExists(atPath: Log.url.path) {

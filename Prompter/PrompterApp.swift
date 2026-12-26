@@ -142,7 +142,8 @@ struct ContentView: View {
         let inset = min(12, top) // where the text fades out
         return ScriptView(script: script, tokens: prompter.follower.tokens, position: prompter.position,
                           fontSize: fontSize, sideMargin: sideMargin, topInset: inset,
-                          onMove: { prompter.jump(toOffset: $0) }, onFontSize: { fontSize = $0 })
+                          onMove: { prompter.jump(toOffset: $0) }, onFontSize: { fontSize = $0 },
+                          onDoubleTap: { camera.flip() })
             .frame(height: inset + place.height)
             .overlay(alignment: .top) {
                 if !camera.isRecording { moveHandle(place, picture: picture) }
