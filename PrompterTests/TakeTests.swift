@@ -65,11 +65,13 @@ final class TakeTests: XCTestCase {
         camera.pretendPhotos = { takes.append($0) }
         let source = Task.detached { [self] in
             let clock = CMClockGetHostTimeClock()
+            var end = CMClockGetTime(clock).seconds // a mic has no holes, also when this Mac is slow
             while !Task.isCancelled {
-                let t = CMClockGetTime(clock).seconds
-                let picture = frame(t - 1.5, bright: true), heard = sound(t, seconds: 1.0 / 30, loud: true)
-                camera.onCaptureQueue { camera.capture(video: picture); camera.capture(audio: heard) }
                 try? await Task.sleep(for: .seconds(1.0 / 30))
+                let t = CMClockGetTime(clock).seconds
+                let picture = frame(t - 1.5, bright: true), heard = sound(end, seconds: t - end, loud: true)
+                end = t
+                camera.onCaptureQueue { camera.capture(video: picture); camera.capture(audio: heard) }
             }
         }
         for _ in 0..<2 {
