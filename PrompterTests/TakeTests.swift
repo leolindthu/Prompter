@@ -63,32 +63,38 @@ final class TakeTests: XCTestCase {
         let camera = Camera()
         var takes: [URL] = []
         camera.pretendPhotos = { takes.append($0) }
+        let clock = CMClockGetHostTimeClock()
         let source = Task.detached { [self] in
-            let clock = CMClockGetHostTimeClock()
-            var end = CMClockGetTime(clock).seconds // a mic has no holes, also when this Mac is slow
+            var tick = Int(CMClockGetTime(clock).seconds * 30)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.0 / 30))
-                let t = CMClockGetTime(clock).seconds
-                let picture = frame(t - 1.5, bright: true), heard = sound(end, seconds: t - end, loud: true)
-                end = t
-                camera.onCaptureQueue { camera.capture(video: picture); camera.capture(audio: heard) }
+                // Short pieces without holes, as a camera and a mic give them, also when this Mac is slow.
+                while tick < Int(CMClockGetTime(clock).seconds * 30) {
+                    tick += 1
+                    let t = Double(tick) / 30
+                    let picture = frame(t - 1.5, bright: true), heard = sound(t - 1.0 / 30, seconds: 1.0 / 30, loud: true)
+                    camera.onCaptureQueue { camera.capture(video: picture); camera.capture(audio: heard) }
+                }
             }
         }
+        var lengths: [Double] = []
         for _ in 0..<2 {
+            let start = CMClockGetTime(clock).seconds
             camera.startRecording()
             try await Task.sleep(for: .seconds(3))
+            lengths.append(CMClockGetTime(clock).seconds - start)
             camera.stopRecording()
             try await Task.sleep(for: .seconds(0.3))
         }
         for _ in 0..<80 where takes.count < 2 { try await Task.sleep(for: .seconds(0.1)) }
         source.cancel()
         XCTAssertEqual(takes.count, 2)
-        for url in takes {
+        for (url, length) in zip(takes, lengths) {
             let asset = AVURLAsset(url: url)
             for type in [AVMediaType.video, .audio] {
                 let track = try await asset.loadTracks(withMediaType: type).first
                 let seconds = try await XCTUnwrap(track).load(.timeRange).duration.seconds
-                XCTAssertEqual(seconds, 3, accuracy: 0.4, "\(type.rawValue) of \(url.lastPathComponent)")
+                XCTAssertEqual(seconds, length, accuracy: 0.25, "\(type.rawValue) of \(url.lastPathComponent)")
             }
             try FileManager.default.removeItem(at: url)
         }
