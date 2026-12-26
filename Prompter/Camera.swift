@@ -237,8 +237,9 @@ final class Camera: NSObject, ObservableObject {
         if !appleBlurRuns, session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
         // Own blur when chosen, and also when Apple's does not run: the button must never do nothing.
         let own = config.blurOn && !appleBlurRuns
-        let isStrong = setUpConnections(own: own)
+        _ = setUpConnections(own: own)
         session.commitConfiguration()
+        let isStrong = setUpConnections(own: own) // again: only now the camera is surely in its 1080p format
         if isStrong { holdFrameRate(dev) }
         showLive(isStrong)
         usingFront = toFront
